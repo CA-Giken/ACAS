@@ -43,7 +43,9 @@ namespace logger{
   void latch();
   int limit();
   ALOG *trace(int index);
+  ALOG *trace(int index,int mark);
   float N(int nsamp,int dim,int wgh=100);
+  int mark();
   float analyze(int samp,int dim,int wgh=100);
   void sweep();
 }

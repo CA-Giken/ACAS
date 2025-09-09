@@ -1,4 +1,6 @@
 #include "Logger.h"
+#include "Dcore.h"
+#include "SetTimeout.h"
 #ifdef ARDUINO
 #include "Arduino.h"
 #else
@@ -50,7 +52,7 @@ namespace logger{
   struct ALOG stage;
   static int32_t tzero;
   int16_t length;
-  static int16_t nsweep;
+  static int16_t nsweep,zmark;
   void clear(){
     memset(&stage,0,sizeof(stage));
     stage.stamp=0xFFFFFFFF;
@@ -58,16 +60,21 @@ namespace logger{
   inline int limit(){
     return sizeof(buf)/sizeof(buf[0]);
   }
+  int mark(){ return zmark=length; }
   void start(){
     clear();
     tzero=micros();
-    length=nsweep=0;
+    length=nsweep=zmark=0;
   }
   void latch(){
     if(stage.stamp==0xFFFFFFFF) stage.stamp=micros()-tzero;
     buf[length%limit()]=stage;
     length++;
     stage.stamp=0xFFFFFFFF;
+  }
+  ALOG *trace(int index,int mark){
+    if(index<zmark) return NULL;
+    else return trace(index);
   }
   ALOG *trace(int index){
     if(index>=length) return NULL;
@@ -114,13 +121,12 @@ namespace logger{
   }
   float analyze(int samp,int dim,int th){
     if(samp<1000)   //"samp" defined as data count, else as interval in micro second
-      return N(length-samp,dim/100,th);
-
+      return N(length-zmark>samp? length-samp: length-zmark,dim/100,th);
     int n1=length-1;
     logger::ALOG *p=logger::trace(n1);
     int ts2=p->stamp;
     for(;;n1--){
-      p=logger::trace(n1);
+      p=logger::trace(n1,1);  //trace with zmark valid
       if(p==NULL){
         n1++;
         break;
@@ -139,6 +145,8 @@ namespace logger{
     ALOG *p=trace(nsweep++);
     Serial.print("$$ ");
     Serial.print(nsweep);
+    Serial.print("/");
+    Serial.print(setTimeout.nqu);
     if(p!=NULL){
       Serial.print(" ");
       p->print();

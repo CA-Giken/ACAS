@@ -213,7 +213,7 @@ namespace pwm{//methods for pwm
     Interval=Tpwm[LENGTH(Tpwm)-1];
     Count=duration/Interval;
     ITimer0.setInterval(Interval,[](){
-      if(Count==0) ITimer0.setInterval(1,[](){});
+      if(Count==0) ITimer0.setFrequency(1,[](){});
       else on();
     });
     ITimer1.setInterval(Interval*Duty/256,[](){
@@ -221,7 +221,7 @@ namespace pwm{//methods for pwm
       ITimer1.setInterval(Interval,[](){
         off();
         Count--;
-        if(Count==0) ITimer1.setInterval(1,[](){});
+        if(Count==0) ITimer1.setFrequency(1,[](){});
       });
     });
   }
