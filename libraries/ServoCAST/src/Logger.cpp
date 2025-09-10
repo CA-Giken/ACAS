@@ -94,12 +94,16 @@ namespace logger{
     int nsamp=length-n1;
     if(nsamp>BUFMIN) nsamp=BUFMIN;
     for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
-    qsort(cval,nsamp,sizeof(cval[0]),[](const void *a,const void *b){  //sort downward
-      return *(int16_t *)b-*(int16_t *)a;
-    });
-    int upth=cval[nsamp*th/100];
-    int lwth=cval[nsamp-1];    //cval[nsamp*(100-th)/100-1];
-    for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;  //fill cval again
+    int upth=INT16_MAX;
+    int lwth=-INT16_MIN;
+    if(th>0){
+      qsort(cval,nsamp,sizeof(cval[0]),[](const void *a,const void *b){  //sort downward
+        return *(int16_t *)b-*(int16_t *)a;
+      });
+      upth=cval[nsamp*th/100];
+      lwth=cval[nsamp-1];    //cval[nsamp*(100-th)/100-1];
+      for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;  //fill cval again
+    }
     double coef[POLYNOMINAL];
     int nofs=approx<int16_t>(dim,cval,nsamp,upth,lwth,coef);
     auto neq=[&](double x){
@@ -131,7 +135,10 @@ namespace logger{
         n1++;
         break;
       }
-      if(ts2 - p->stamp > samp) break;
+      if(ts2 - p->stamp > samp){
+        logger::zmark=n1;
+        break;
+      }
     }
     float s0=N(n1,dim/100,th);
     int dw=dim%100;
@@ -145,8 +152,6 @@ namespace logger{
     ALOG *p=trace(nsweep++);
     Serial.print("$$ ");
     Serial.print(nsweep);
-    Serial.print("/");
-    Serial.print(setTimeout.nqu);
     if(p!=NULL){
       Serial.print(" ");
       p->print();
