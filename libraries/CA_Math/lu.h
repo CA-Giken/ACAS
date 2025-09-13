@@ -7,12 +7,12 @@
 //#include <stdint.h>
 //#include <stddef.h>
 
-#define MEPS_LU (1e-10)
+#define MEPS_LU (float)(1e-10)
 
-inline int LU_decomposition(int dim, int *pivot, double *matrix) {
+inline int LU_decomposition(int dim, int *pivot, float *matrix) {
   int row, col, k;
   int ip, ip_tmp;
-  double tmp_val, max_val;
+  float tmp_val, max_val;
 
   for (k = 0; k < dim; k++) pivot[k] = k;
   for (k = 0; k < dim - 1; k++) {
@@ -28,7 +28,7 @@ inline int LU_decomposition(int dim, int *pivot, double *matrix) {
       }
     }
 
-    if (max_val < (double)MEPS_LU) {
+    if (max_val < MEPS_LU) {
       return -1; //Error
     }
     else if (ip != k) {
@@ -60,9 +60,9 @@ inline int LU_decomposition(int dim, int *pivot, double *matrix) {
   return 0;
 }
 
-inline int LU_solver(int dim, int *pivot, double *matrix, double *vec, double *y) {
+inline int LU_solver(int dim, int *pivot, float *matrix, float *vec, float *y) {
   int row, col;
-  double sum;
+  float sum;
 
   for (row = 0; row < dim; row++) {
     sum = vec[pivot[row]];

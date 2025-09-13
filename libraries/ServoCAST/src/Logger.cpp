@@ -1,11 +1,10 @@
 #include "Logger.h"
-#include "Dcore.h"
-#include "SetTimeout.h"
 #ifdef ARDUINO
 #include "Arduino.h"
 #else
 #include <string.h>
 #include <math.h>
+#include <stdio.h>
 uint32_t micros(){
   auto alog=logger::trace(logger::length-1);
   return alog->stamp;
@@ -14,6 +13,12 @@ uint32_t micros(){
 
 #ifndef NULL
 #define NULL 0
+#endif
+#ifndef INT16_MIN
+#define INT16_MIN -32768
+#endif
+#ifndef INT16_MAX
+#define INT16_MAX 32767
 #endif
 
 
@@ -72,7 +77,7 @@ namespace logger{
     length++;
     stage.stamp=0xFFFFFFFF;
   }
-  ALOG *trace(int index,int mark){
+  ALOG *trace2(int index){
     if(index<zmark) return NULL;
     else return trace(index);
   }
@@ -89,25 +94,16 @@ namespace logger{
     }
     return sqrt(sig/samp);
   }
-  float N(int n1,int dim,int th){
+/*
+    float N(int n1,int dim){
     int16_t cval[BUFMIN];
     int nsamp=length-n1;
     if(nsamp>BUFMIN) nsamp=BUFMIN;
     for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
-    int upth=INT16_MAX;
-    int lwth=-INT16_MIN;
-    if(th>0){
-      qsort(cval,nsamp,sizeof(cval[0]),[](const void *a,const void *b){  //sort downward
-        return *(int16_t *)b-*(int16_t *)a;
-      });
-      upth=cval[nsamp*th/100];
-      lwth=cval[nsamp-1];    //cval[nsamp*(100-th)/100-1];
-      for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;  //fill cval again
-    }
-    double coef[POLYNOMINAL];
-    int nofs=approx<int16_t>(dim,cval,nsamp,upth,lwth,coef);
-    auto neq=[&](double x){
-      double y=0;
+    float coef[POLYNOMINAL];
+    int nofs=approx<int16_t>(dim,cval,nsamp,coef);
+    auto neq=[&](float x){
+      float y=0;
       x=(x-nofs)/nofs;
       for(int i=dim-1;i>=0;i--) y=y*x+coef[i];
       return y;
@@ -123,28 +119,68 @@ namespace logger{
     float sig=variation<int16_t>(cval,nsamp);
     return sig;
   }
-  float analyze(int samp,int dim,int th){
-    if(samp<1000)   //"samp" defined as data count, else as interval in micro second
-      return N(length-zmark>samp? length-samp: length-zmark,dim/100,th);
+*/
+  float N2(int n1,int th){
+    int16_t cval[BUFMIN];
+    int nsamp=length-n1;
+    if(nsamp>BUFMIN) nsamp=BUFMIN;
+    for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
+    float coef[4];
+    int dim=3;
+    int nofs=approx<int16_t>(dim,cval,nsamp,coef);  //fit to the 2nd order polynominal 
+    auto neq=[&](float x){
+      float y=0;
+      x=(x-nofs)/nofs;
+      for(int i=dim-1;i>=0;i--) y=y*x+coef[i];
+      return y;
+    };
+    for(int i=0;i<nsamp;i++){  //cut lower factor
+      int cc=neq(i);
+      int cv=cval[i];
+      cval[i]=cv-cc;
+    }
+    dim=4;
+    nofs=approx<int16_t>(dim,cval,nsamp,coef);
+    float c=coef[1];
+    float b=coef[2]*2;
+    float a=coef[3]*3;
+    float D=b*b-4*a*c;
+    if(D<=0) return 0;
+    D=sqrt(D);
+    float x1=(-b-D)/2/a;
+    if(fabs(x1)>nofs) return 0;//k*=fabs(x1)/nofs;
+    float x2=(-b+D)/2/a;
+    if(fabs(x2)>nofs) return 0;//k*=fabs(x2)/nofs;
+    float k=1;
+    if(th>0){
+      for(int i=0;i<nsamp;i++){
+        int cc=neq(i);
+        int cv=cval[i];
+        cval[i]=cv-cc;
+      }
+      k=exp(-variation<int16_t>(cval,nsamp)/th);
+    }
+    return fabs(neq(x1)-neq(x2))*k;
+  }
+  float analyze(int samp,int th){
+    if(samp<1000){   //"samp" defined as data count, else as interval in micro second
+      int n=length-zmark>samp? length-samp: length-zmark;
+      return N2(n,th);
+    }
     int n1=length-1;
     logger::ALOG *p=logger::trace(n1);
     int ts2=p->stamp;
     for(;;n1--){
-      p=logger::trace(n1,1);  //trace with zmark valid
+      p=logger::trace2(n1);  //trace down to zmark at most
       if(p==NULL){
         n1++;
         break;
       }
       if(ts2 - p->stamp > samp){
-        logger::zmark=n1;
         break;
       }
     }
-    float s0=N(n1,dim/100,th);
-    int dw=dim%100;
-    if(dw==0) return s0;
-    float s1=N(n1,dim/100+1,th);
-    return (s0*(100-dw)+s1*dw)/100;
+    return N2(n1,th);
   }
   void sweep(){
 #ifdef ARDUINO

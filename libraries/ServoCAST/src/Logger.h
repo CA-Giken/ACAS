@@ -10,7 +10,7 @@ typedef unsigned long uint32_t;
 typedef short int16_t;
 #endif
 
-#define   POLYNOMINAL 6
+#define   POLYNOMINAL 4
 #include  "../../CA_Math/napprox.h"
 
 namespace logger{
@@ -43,10 +43,10 @@ namespace logger{
   void latch();
   int limit();
   ALOG *trace(int index);
-  ALOG *trace(int index,int mark);
-  float N(int nsamp,int dim,int wgh=100);
+  ALOG *trace2(int index);  //trace to zmark
+  float N2(int nsamp,int th);
   int mark();
-  float analyze(int samp,int dim,int wgh=100);
+  float analyze(int samp,int th);
   void sweep();
 }
 

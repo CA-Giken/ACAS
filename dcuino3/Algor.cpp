@@ -9,14 +9,14 @@
 #include <ServoCAST.h>
 
 uint8_t algor_param[]={
-  10,9,153,4,  90,200,70,0,
-  150,200,10,15,  25,31,30,0,
-  20,30,4,100,  100,0,0,0,
-  0,225,32,224,  41,157,51,103,
-  65,66,92,37,  188,34,255,33,
-  250,100,0,0,  30,30,100,0,
-  0,0,0,0,  20,30,0,0,
-  50,200,50,50, 60,0,0,0
+  7,10,253,4,  100,200,70,0,
+  200,150,10,15,  35,63,30,0,
+  8,10,13,17,  200,0,100,0,
+  0,210,24,211,  35,145,51,90,
+  72,49,103,29,  188,28,255,29,
+  250,10,0,0,  70,60,70,0,
+  10,25,0,0,  100,0,0,0,
+  0,0,0,0, 0,0,0,0
 };
 
 //elapsed time
@@ -37,7 +37,6 @@ static float zinteg;
 //table
 static uint8_t tbl_index;
 //Ocillation analyzer
-static uint8_t fbase;
 static int32_t fvalue;
 static void (*ffunc)();
 static uint16_t ftime;
@@ -104,8 +103,7 @@ static void setPol(float polr,float poli){
   hcoef2=polr*polr+poli*poli;
 }
 void algor_prepare(){
-  revs=fbase=ilngamm=itugamm=0;
-  idegamm=1;
+  revs=iprof=iflag=zflag=0;
 }
 uint16_t algor_update(int32_t dtu,int32_t otu){
   if(dtu==0) return 0;
@@ -113,7 +111,6 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
   auto dt=dtu*1.0e-6;
   auto wrps=2*M_PI/dt;
   if(revs==0){
-    iprof=iflag=zflag=0;
     wmax=wh=wro=wrps;
     bh=0;
     setPol(PRM_ReadData(5),0);
@@ -154,16 +151,10 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       iflag=1;
       ivmax=ivalue;
       ibbase=bh;
-      fvalue=ftime=0;
-      ffunc=[](){
-        int a0=fbase;
-        int ko=PRM_ReadData(a0+4);
-        int f=logger::analyze(PRM_ReadData10000x(a0)/idegamm,100+PRM_ReadData10x(a0+2),PRM_ReadData(a0+3))*ko/100;
-        if(f>fvalue+PRM_ReadData(a0+5)) fvalue+=PRM_ReadData(a0+5);
-        else fvalue=f;
-        if(dcore::tmsec<ftime && dcore::RunLevel>0) setTimeout.set(ffunc,20);
-        else ftime=0;
-      };
+      ilngamm=itugamm=0;
+      idegamm=1;
+      fvalue=0;
+      ffunc=NULL;
     case 1:
       if(ivmax<ivalue) ivmax=ivalue;
       if(ibbase<bh) ibbase=bh;
@@ -213,33 +204,49 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       }
       break;
     case 4:
-      if(ftime==0){
-        fbase=(16);
-        ftime=PRM_ReadData10x(12);
-        ilngamm=PRM_ReadData(fbase+1)*0.01;
+      if(ffunc==NULL){
+        ffunc=[](){
+          int t0=millis();
+//          int ko=interp(PRM_ReadData(22),PRM_ReadData(23),PRM_ReadData10x(12),dcore::tmsec);
+          int ko=PRM_ReadData(22);
+          int th=PRM_ReadData10x(21);
+          int fs=0;
+          if(iflag<6){
+            fs=logger::analyze(PRM_ReadData10000x(16),th);
+          }
+          else{
+            for(int i=17;i<20;i++){
+              int w=PRM_ReadData10000x(i);
+              if(w==0) break;
+              int f=logger::analyze(w/idegamm,th);
+              if(fs<f) fs=f;
+            }
+          }
+          fvalue=fs*ko/100;
+          t0=50-(int)(millis()-t0);
+          if(dcore::RunLevel>0) setTimeout.set(ffunc,MAX(20,t0));
+        };
         setTimeout.set([](){
           ffunc();
           iflag=5;
         },100);
       }
-    case 5:
-      if(ftime==0){
-        fbase=(48);
-        ftime=10000;  //10sec
-        ilngamm=PRM_ReadData(fbase+1)*0.01;
-        setTimeout.set([](){
-          ffunc();
-          iflag=6;
-        },0);
+    case 5:{
+      if(dcore::tmsec>PRM_ReadData10x(12)){
+        int n2=PRM_ReadData(20);
+        if(n2>0) ilngamm=-0.693/n2;  //-0.693=log(0.5)
+        iflag=6;
       }
-    case 6:{
       int bref=PRM_ReadData100x(14);
       sigma= (bh-bref)+PRM_ReadData(13)*dbh/wrps >0;
-      idegamm-=ilngamm*idegamm*dt;
-      itugamm+=dtu*idegamm;
-      if(PRM_ReadData(3)==6) logger::stage.eval=satuate(itugamm/10000,0,255);
       break;
     }
+    case 6:
+      idegamm+=ilngamm*idegamm;
+      itugamm+=dtu*idegamm;
+      sigma=0;
+      if(PRM_ReadData(3)==6) logger::stage.eval=satuate(itugamm/10000,0,255);
+      break;
   }
 
   int zmax=satuate(ivmax*zovrd/100,0,ivmax);
@@ -264,33 +271,28 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       zcmd=satuate(zcmd,zmin,ivalue);
       break;
     case 4:
-    case 5:{
-      int prof=satuate(zcmd,zmin,ivalue);
-      if(zinteg==0 || zinteg>prof) zinteg=prof;
-/*      zcmd=satuate(zinteg*PRM_ReadData(44)/100,zmin,zmax);
-      if(sigma==0){
-        int kp=satuate(fvalue*(int)PRM_ReadData(45)/100,0,PRM_ReadData(46));
-        zcmd=satuate(zinteg-zinteg*kp/100,zcmd,zmax);
-      }*/
-      int kp1=satuate(bh/50*(int)PRM_ReadData(44)/100,0,PRM_ReadData(46));
-      int kp2=satuate(fvalue*(int)PRM_ReadData(45)/100,0,PRM_ReadData(46));
-      zcmd=satuate(zinteg-zinteg*MAX(kp1,kp2)/100,zmin,zmax);
+    case 5:
+      zinteg=satuate(zcmd,zmin,ivalue);
+    case 6:{
+      int ki=satuate(fvalue*(int)PRM_ReadData(52)/100,0,100);
+      zinteg+=(zinteg<ivalue? igrad*zinteg/ivalue : readGrad((24),dcore::tmsec,zinteg))*ki/100*dt;
+      if(sigma){
+        zcmd=satuate(zinteg*(100-PRM_ReadData(46))/100,zmin,zmax);
+      }
+      else{
+        int kp1=satuate(bh/50*(int)PRM_ReadData(44)/100,0,PRM_ReadData(46));
+        int kp2=satuate(fvalue*(int)PRM_ReadData(45)/100,0,PRM_ReadData(46));
+        int cp=zinteg*MAX(kp1,kp2)/100;  //P control
+        int td=PRM_ReadData10000x(48)/2;  //dithering period
+        int ad=PRM_ReadData10x(49)/2;  //dithering amplitude
+        int tu=itugamm+td/2;
+        if((tu/td)&1) ad=-ad;
+        int kd=interp(-ad,ad,td,(tu%td));
+        int cd=zmax*kd/1000;
+        zcmd=satuate(zinteg-cp-cd,10,245);
+      }
       zflag=iflag;
       break;
-    }
-    case 6:{
-      int er=fvalue-(int)PRM_ReadData(56);
-      int ki=satuate(er*(int)PRM_ReadData(57)/100,0,100);
-      zinteg+=(zinteg<ivalue? igrad*zinteg/ivalue : readGrad((24),dcore::tmsec,zinteg))*ki/100*dt;
-      er=fvalue-(int)PRM_ReadData(58);
-      int kp=satuate(er*(int)PRM_ReadData(59)/100,-PRM_ReadData(60),PRM_ReadData(60));
-      int cp=zinteg*kp/100;  //P control
-      int td=PRM_ReadData10000x(62)/2;  //dithering period
-      int ad=PRM_ReadData10x(63)/2;  //dithering amplitude
-      if((itugamm/td)&1) ad=-ad;
-      int kd=interp(-ad,ad,td,(itugamm%td));
-      int cd=zmax*kd/1000;
-      zcmd=satuate(zinteg-cp-cd,10,245);
     }
   }
   return zcmd;

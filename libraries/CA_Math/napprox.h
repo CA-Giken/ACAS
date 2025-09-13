@@ -3,26 +3,24 @@
 
 #include "lu.h"
 
-template <typename buffer_t> inline int approx(int dim,buffer_t *dat,int samp,int upperlim,int lowerlim,double *ans){
-  double snv[POLYNOMINAL];
-  double snn[POLYNOMINAL*2];
+template <typename buffer_t> inline int approx(int dim,buffer_t *dat,int samp,float *ans){
+  float snv[POLYNOMINAL];
+  float snn[POLYNOMINAL*2];
   for(int i=0;i<dim;i++) snn[2*i]=snn[2*i+1]=snv[i]=0;
   int hamp=samp/2;
   for(int i=0,n=-hamp;i<samp;i++,n++){
-    double nn=1;
-    double y=dat[i];
-    double gmma=(double)n/hamp;
+    float nn=1;
+    float y=dat[i];
+    float gmma=(float)n/hamp;
     for(int d=0;d<dim*2;d++,nn*=gmma){
-      if(y<=upperlim && y>=lowerlim){
-        snn[d]+=nn;
-        if(d<dim) snv[d]+=nn*y;
-      }
+      snn[d]+=nn;
+      if(d<dim) snv[d]+=nn*y;
     }
   }
-  double lu[POLYNOMINAL*POLYNOMINAL];
-  double *tg=lu;
+  float lu[POLYNOMINAL*POLYNOMINAL];
+  float *tg=lu;
   for(int i=0;i<dim;i++){
-    double *sc=snn+i;
+    float *sc=snn+i;
     for(int j=0;j<dim;j++,tg++) *tg=sc[j];
   }
   int pivot[POLYNOMINAL];
