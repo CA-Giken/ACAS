@@ -12,6 +12,7 @@ typedef short int16_t;
 
 #define   POLYNOMINAL 4
 #include  "../../CA_Math/napprox.h"
+#include  "../../CA_Math/nintens.h"
 
 namespace logger{
 #ifdef TARGET_NRF52840

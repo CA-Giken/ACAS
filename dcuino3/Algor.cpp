@@ -28,18 +28,19 @@ static uint8_t iflag,iprof;
 static int16_t ivmax; //duty maximum over the profile
 static int16_t itbase; //base time
 static float ibbase; //bh minimum for every mode
+static float ibdecay; 
 static float ilngamm; //log gamma
 static uint32_t itugamm; //elapsed gamma time in usec
 static float idegamm; //gamma derivative
 //controls
-static uint8_t zflag,zovrd,zfblim;
+static uint8_t zflag,zovrd;
 static float zinteg;
 //table
 static uint8_t tbl_index;
 //Ocillation analyzer
 static int32_t fvalue;
 static void (*ffunc)();
-static uint16_t ftime;
+static uint16_t fgain,fgain0;
 
 /**************************************************************************/
 static int satuate(int val,int lo =0, int hi =255){
@@ -137,8 +138,9 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
   logger::stage.beta=satuate(round(bh),-32768,32767);
   switch(PRM_ReadData(3)){
     case 1: logger::stage.eval=satuate(iflag*20,0,255); break;
+    case 2: logger::stage.eval=satuate(dbh/1000,255); break;
     case 4: logger::stage.eval=satuate(fvalue,0,255); break;
-    case 5: logger::stage.eval=satuate(ftime,0,255); break;
+    case 5: logger::stage.eval=satuate(fgain,0,255); break;
     default: logger::stage.eval=satuate(dcore::RunLevel*20,0,255); break;
   }
 
@@ -154,6 +156,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       ilngamm=itugamm=0;
       idegamm=1;
       fvalue=0;
+      fgain=fgain0=0;
       ffunc=NULL;
     case 1:
       if(ivmax<ivalue) ivmax=ivalue;
@@ -208,45 +211,46 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
         ffunc=[](){
           int t0=millis();
 //          int ko=interp(PRM_ReadData(22),PRM_ReadData(23),PRM_ReadData10x(12),dcore::tmsec);
-          int ko=PRM_ReadData(22);
-          int th=PRM_ReadData10x(21);
           int fs=0;
-          if(iflag<6){
-            fs=logger::analyze(PRM_ReadData10000x(16),th);
+          int kf=PRM_ReadData(19);
+          for(int i=16;i<19;i++){
+            int w=PRM_ReadData10000x(i);
+            if(w==0) break;
+            int f=logger::analyze(w/idegamm,kf);
+            if(fs<f) fs=f;
           }
-          else{
-            for(int i=17;i<20;i++){
-              int w=PRM_ReadData10000x(i);
-              if(w==0) break;
-              int f=logger::analyze(w/idegamm,th);
-              if(fs<f) fs=f;
-            }
-          }
-          fvalue=fs*ko/100;
+          fvalue=fs*fgain/100;
           t0=50-(int)(millis()-t0);
           if(dcore::RunLevel>0) setTimeout.set(ffunc,MAX(20,t0));
         };
         setTimeout.set([](){
           ffunc();
+          int n2=PRM_ReadData(23);
+          if(n2>0) ilngamm=-0.693/n2;  //-0.693=log(0.5)
           iflag=5;
         },100);
       }
     case 5:{
-      if(dcore::tmsec>PRM_ReadData10x(12)){
-        int n2=PRM_ReadData(20);
-        if(n2>0) ilngamm=-0.693/n2;  //-0.693=log(0.5)
-        iflag=6;
-      }
       int bref=PRM_ReadData100x(14);
       sigma= (bh-bref)+PRM_ReadData(13)*dbh/wrps >0;
-      break;
-    }
-    case 6:
+      if(ibbase<bh){
+        ibbase=bh;
+        itbase=dcore::tmsec;
+        int td=PRM_ReadData10x(22);
+        ibdecay=ibbase/td/td;
+      }
+      else{
+        int td=PRM_ReadData10x(22);
+        int te=dcore::tmsec-itbase;
+        ibbase=ibdecay*(td*td-te*te);
+        if(ibbase<0) ibbase=0;
+      }
+      fgain=PRM_ReadData(20)*satuate(100-ibbase/PRM_ReadData(21),0,100)/100;
       idegamm+=ilngamm*idegamm;
       itugamm+=dtu*idegamm;
-      sigma=0;
       if(PRM_ReadData(3)==6) logger::stage.eval=satuate(itugamm/10000,0,255);
       break;
+    }
   }
 
   int zmax=satuate(ivmax*zovrd/100,0,ivmax);
@@ -271,10 +275,10 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       zcmd=satuate(zcmd,zmin,ivalue);
       break;
     case 4:
-    case 5:
       zinteg=satuate(zcmd,zmin,ivalue);
+    case 5:
     case 6:{
-      int ki=satuate(fvalue*(int)PRM_ReadData(52)/100,0,100);
+      int ki=satuate(fvalue,0,100);
       zinteg+=(zinteg<ivalue? igrad*zinteg/ivalue : readGrad((24),dcore::tmsec,zinteg))*ki/100*dt;
       if(sigma){
         zcmd=satuate(zinteg*(100-PRM_ReadData(46))/100,zmin,zmax);
@@ -283,13 +287,15 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
         int kp1=satuate(bh/50*(int)PRM_ReadData(44)/100,0,PRM_ReadData(46));
         int kp2=satuate(fvalue*(int)PRM_ReadData(45)/100,0,PRM_ReadData(46));
         int cp=zinteg*MAX(kp1,kp2)/100;  //P control
-        int td=PRM_ReadData10000x(48)/2;  //dithering period
-        int ad=PRM_ReadData10x(49)/2;  //dithering amplitude
-        int tu=itugamm+td/2;
-        if((tu/td)&1) ad=-ad;
-        int kd=interp(-ad,ad,td,(tu%td));
-        int cd=zmax*kd/1000;
-        zcmd=satuate(zinteg-cp-cd,10,245);
+        int pi=PRM_ReadData1000x(42)/2;  //dithering period as 10usec
+        int amp=PRM_ReadData(43);  //dithering amplitude
+        auto msin=[&](int t10us){
+          int w2=t10us%pi;
+          int y=amp*4*w2*(w2-pi)/pi/pi;
+          return ((t10us/pi)&1)? y:-y;
+        };
+        int cd=zmax*msin(itugamm/10)/100;
+        zcmd=satuate(zinteg-(cd>=0? MAX(cp,cd):cp+cd),10,245);
       }
       zflag=iflag;
       break;

@@ -86,41 +86,20 @@ namespace logger{
     else if(index>(int)length-limit()) return buf+(index%limit());
     else return NULL;
   }
-  template <typename buffer_t> float variation(buffer_t *dat,int samp){
-    float sig=0;
-    for(int i=0;i<samp;i++){
-      int d=dat[i];
-      sig+=d*d;
-    }
-    return sqrt(sig/samp);
-  }
-/*
-    float N(int n1,int dim){
+  float N2(int n1,int k){
     int16_t cval[BUFMIN];
     int nsamp=length-n1;
     if(nsamp>BUFMIN) nsamp=BUFMIN;
     for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
-    float coef[POLYNOMINAL];
-    int nofs=approx<int16_t>(dim,cval,nsamp,coef);
-    auto neq=[&](float x){
-      float y=0;
-      x=(x-nofs)/nofs;
-      for(int i=dim-1;i>=0;i--) y=y*x+coef[i];
-      return y;
-    };
-    for(int i=0;i<nsamp;i++){
-      int cc=neq(i);
-      int cv=cval[i];
-      cval[i]= (cv<=upth && cv>=lwth)? cv-cc:0;
-#ifdef ONE_SPAN_TEST
-      printf("%lu %d %d %d %d %d %d\n",pv[i].stamp,pv[i].beta,pv[i].sigma,pv[i].duty,cv,cc,cval[i]);
-#endif
-    }
-    float sig=variation<int16_t>(cval,nsamp);
-    return sig;
+    int s0=nintens<int16_t>(cval,nsamp,k);
+    if(k==1) return s0;
+    int h=k-1;
+    int s1=nintens<int16_t>(cval,nsamp*h/k,h);
+    int s2=nintens<int16_t>(cval+nsamp/k,nsamp*h/k,h);
+    return cbrt(s0*s1*s2);
   }
-*/
-  float N2(int n1,int th){
+/*
+  float N2(int n1,int k){
     int16_t cval[BUFMIN];
     int nsamp=length-n1;
     if(nsamp>BUFMIN) nsamp=BUFMIN;
@@ -139,8 +118,14 @@ namespace logger{
       int cv=cval[i];
       cval[i]=cv-cc;
     }
-    dim=4;
-    nofs=approx<int16_t>(dim,cval,nsamp,coef);
+    int dim=4;
+    int nofs=approx<int16_t>(dim,cval,nsamp,coef);
+    auto neq=[&](float x){
+      float y=0;
+      x=(x-nofs)/nofs;
+      for(int i=dim-1;i>=0;i--) y=y*x+coef[i];
+      return y;
+    };
     float c=coef[1];
     float b=coef[2]*2;
     float a=coef[3]*3;
@@ -151,21 +136,30 @@ namespace logger{
     if(fabs(x1)>nofs) return 0;//k*=fabs(x1)/nofs;
     float x2=(-b+D)/2/a;
     if(fabs(x2)>nofs) return 0;//k*=fabs(x2)/nofs;
-    float k=1;
-    if(th>0){
+    float att=1;
+    if(k>0){
       for(int i=0;i<nsamp;i++){
         int cc=neq(i);
         int cv=cval[i];
         cval[i]=cv-cc;
       }
-      k=exp(-variation<int16_t>(cval,nsamp)/th);
+      att=exp(-variation<int16_t>(cval,nsamp)/100/k);
     }
-    return fabs(neq(x1)-neq(x2))*k;
+    return fabs(neq(x1)-neq(x2))*att;
   }
-  float analyze(int samp,int th){
+  template <typename buffer_t> float variation(buffer_t *dat,int samp){
+    float sig=0;
+    for(int i=0;i<samp;i++){
+      int d=dat[i];
+      sig+=d*d;
+    }
+    return sqrt(sig/samp);
+  }
+*/
+  float analyze(int samp,int k){
     if(samp<1000){   //"samp" defined as data count, else as interval in micro second
       int n=length-zmark>samp? length-samp: length-zmark;
-      return N2(n,th);
+      return N2(n,k);
     }
     int n1=length-1;
     logger::ALOG *p=logger::trace(n1);
@@ -180,7 +174,7 @@ namespace logger{
         break;
       }
     }
-    return N2(n1,th);
+    return N2(n1,k);
   }
   void sweep(){
 #ifdef ARDUINO
