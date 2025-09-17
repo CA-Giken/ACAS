@@ -40,6 +40,7 @@ namespace logger{
 #endif
   extern ALOG stage;
   extern int16_t length;
+  extern float prominence;
   void start();
   void latch();
   int limit();

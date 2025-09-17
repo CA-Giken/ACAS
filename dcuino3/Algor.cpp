@@ -1,3 +1,4 @@
+#include "Logger.h"
 #include "Dcore.h"
 //Macros
 #define MAX(a,b) ((a)>(b)? a:b)
@@ -28,7 +29,6 @@ static uint8_t iflag,iprof;
 static int16_t ivmax; //duty maximum over the profile
 static int16_t itbase; //base time
 static float ibbase; //bh minimum for every mode
-static float ibdecay; 
 static float ilngamm; //log gamma
 static uint32_t itugamm; //elapsed gamma time in usec
 static float idegamm; //gamma derivative
@@ -40,7 +40,8 @@ static uint8_t tbl_index;
 //Ocillation analyzer
 static int32_t fvalue;
 static void (*ffunc)();
-static uint16_t fgain,fgain0;
+static uint16_t fgain;
+static uint16_t fprom;
 
 /**************************************************************************/
 static int satuate(int val,int lo =0, int hi =255){
@@ -138,9 +139,9 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
   logger::stage.beta=satuate(round(bh),-32768,32767);
   switch(PRM_ReadData(3)){
     case 1: logger::stage.eval=satuate(iflag*20,0,255); break;
-    case 2: logger::stage.eval=satuate(dbh/1000,255); break;
     case 4: logger::stage.eval=satuate(fvalue,0,255); break;
     case 5: logger::stage.eval=satuate(fgain,0,255); break;
+    case 6: logger::stage.eval=satuate(fprom/50,0,255); break;
     default: logger::stage.eval=satuate(dcore::RunLevel*20,0,255); break;
   }
 
@@ -156,7 +157,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       ilngamm=itugamm=0;
       idegamm=1;
       fvalue=0;
-      fgain=fgain0=0;
+      fgain=fprom=0;
       ffunc=NULL;
     case 1:
       if(ivmax<ivalue) ivmax=ivalue;
@@ -210,16 +211,26 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       if(ffunc==NULL){
         ffunc=[](){
           int t0=millis();
-//          int ko=interp(PRM_ReadData(22),PRM_ReadData(23),PRM_ReadData10x(12),dcore::tmsec);
-          int fs=0;
+          float fmax=-1;
           int kf=PRM_ReadData(19);
+          int a2=PRM_ReadData100x(21);
+          a2*=a2;
+          auto weight=[=](float p){
+            return a2/(a2+p*p);
+          };
           for(int i=16;i<19;i++){
             int w=PRM_ReadData10000x(i);
             if(w==0) break;
-            int f=logger::analyze(w/idegamm,kf);
-            if(fs<f) fs=f;
+            float f=logger::analyze(w/idegamm,kf);
+            float p=logger::prominence;
+            f*=weight(p);
+            if(fmax<f){
+              fmax=f;
+              fprom=p;
+            }
           }
-          fvalue=fs*fgain/100;
+          fgain=PRM_ReadData(20)*weight(fprom);
+          fvalue=fmax*fgain/100;
           t0=50-(int)(millis()-t0);
           if(dcore::RunLevel>0) setTimeout.set(ffunc,MAX(20,t0));
         };
@@ -233,7 +244,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
     case 5:{
       int bref=PRM_ReadData100x(14);
       sigma= (bh-bref)+PRM_ReadData(13)*dbh/wrps >0;
-      if(ibbase<bh){
+/*      if(ibbase<bh){
         ibbase=bh;
         itbase=dcore::tmsec;
         int td=PRM_ReadData10x(22);
@@ -245,7 +256,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
         ibbase=ibdecay*(td*td-te*te);
         if(ibbase<0) ibbase=0;
       }
-      fgain=PRM_ReadData(20)*satuate(100-ibbase/PRM_ReadData(21),0,100)/100;
+      fgain=PRM_ReadData(20)*satuate(100-ibbase/PRM_ReadData(21),0,100)/100;*/
       idegamm+=ilngamm*idegamm;
       itugamm+=dtu*idegamm;
       if(PRM_ReadData(3)==6) logger::stage.eval=satuate(itugamm/10000,0,255);
