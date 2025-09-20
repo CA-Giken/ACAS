@@ -38,10 +38,10 @@ static float zinteg;
 //table
 static uint8_t tbl_index;
 //Ocillation analyzer
-static int32_t fvalue;
+static int16_t fvalue;
 static void (*ffunc)();
-static uint16_t fgain;
-static uint16_t fprom;
+static int16_t fgain;
+static int16_t fprom;
 
 /**************************************************************************/
 static int satuate(int val,int lo =0, int hi =255){
@@ -141,7 +141,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
     case 1: logger::stage.eval=satuate(iflag*20,0,255); break;
     case 4: logger::stage.eval=satuate(fvalue,0,255); break;
     case 5: logger::stage.eval=satuate(fgain,0,255); break;
-    case 6: logger::stage.eval=satuate(fprom/50,0,255); break;
+    case 6: logger::stage.eval=satuate(fprom,0,255); break;
     default: logger::stage.eval=satuate(dcore::RunLevel*20,0,255); break;
   }
 
@@ -211,32 +211,34 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       if(ffunc==NULL){
         ffunc=[](){
           int t0=millis();
-          float fmax=-1;
+          float fmax=0;
           int kf=PRM_ReadData(19);
-          int a2=PRM_ReadData100x(21);
-          a2*=a2;
+          float a1=PRM_ReadData(21);
+          float a2=a1*a1;
+          int af=PRM_ReadData(22);
           auto weight=[=](float p){
-            return a2/(a2+p*p);
+            return af? a2/(a2+p*p):a1/(a1+p);
           };
           for(int i=16;i<19;i++){
             int w=PRM_ReadData10000x(i);
             if(w==0) break;
             float f=logger::analyze(w/idegamm,kf);
-            float p=logger::prominence;
-            f*=weight(p);
+            float p=logger::spread/50;
+            float g=PRM_ReadData(20)*weight(p);
+            f*=g/100;
             if(fmax<f){
               fmax=f;
               fprom=p;
+              fgain=g;
             }
           }
-          fgain=PRM_ReadData(20)*weight(fprom);
-          fvalue=fmax*fgain/100;
+          fvalue=fmax;
           t0=50-(int)(millis()-t0);
           if(dcore::RunLevel>0) setTimeout.set(ffunc,MAX(20,t0));
         };
         setTimeout.set([](){
           ffunc();
-          int n2=PRM_ReadData(23);
+          int n2=PRM_ReadData10x(23);
           if(n2>0) ilngamm=-0.693/n2;  //-0.693=log(0.5)
           iflag=5;
         },100);
@@ -259,7 +261,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       fgain=PRM_ReadData(20)*satuate(100-ibbase/PRM_ReadData(21),0,100)/100;*/
       idegamm+=ilngamm*idegamm;
       itugamm+=dtu*idegamm;
-      if(PRM_ReadData(3)==6) logger::stage.eval=satuate(itugamm/10000,0,255);
+      if(PRM_ReadData(3)==10) logger::stage.eval=satuate(itugamm/10000,0,255);
       break;
     }
   }

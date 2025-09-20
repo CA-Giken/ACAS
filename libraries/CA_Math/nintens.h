@@ -57,29 +57,14 @@ template <typename buffer_t> inline float nintens(buffer_t *dat,int samp,int k){
   return sqrt((float)im1*im1+(float)re1*re1)/samp/pi;
 }
 
-template <typename buffer_t> inline float pintens(buffer_t *dat,int samp){
-  int sum=0,max=0,argmax=0;
+template <typename buffer_t> inline float nmima(buffer_t *dat,int samp){
+  int min=dat[0],max=dat[0];
   for(int i=0;i<samp;i++){
     int d=dat[i];
-    if(d>0){
-      sum+=d;
-      if(max<d){
-        argmax=i;
-        max=d;
-      }
-    }
+    if(max<d) max=d;
+    else if(min>d) min=d;
   }
-  if(sum==0) return 0;
-  float disb=0;
-  for(int i=0;i<samp;i++){
-    float d=dat[i];
-    if(d>0){
-      int cls=i-argmax;
-      disb+=cls*cls*d/sum;
-    }
-  }
-  return max/sqrt(disb/samp);
+  return max-min;
 }
-
 
 #endif

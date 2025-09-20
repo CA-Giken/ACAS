@@ -57,7 +57,7 @@ namespace logger{
   struct ALOG stage;
   static int32_t tzero;
   int16_t length;
-  float prominence;
+  int16_t spread;
   static int16_t nsweep,zmark;
   void clear(){
     memset(&stage,0,sizeof(stage));
@@ -95,7 +95,7 @@ namespace logger{
       cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
 //      printf("%d\n",cval[i]);
     }
-    prominence=pintens<int16_t>(cval,nsamp);
+    spread=nmima<int16_t>(cval,nsamp);
     return nintens<int16_t>(cval,nsamp,k);
   }
 /*
