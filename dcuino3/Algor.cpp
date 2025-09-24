@@ -142,6 +142,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
     case 4: logger::stage.eval=satuate(fvalue,0,255); break;
     case 5: logger::stage.eval=satuate(fgain,0,255); break;
     case 6: logger::stage.eval=satuate(fprom,0,255); break;
+    case 10: logger::stage.eval=satuate(itugamm/10000,0,255); break;
     default: logger::stage.eval=satuate(dcore::RunLevel*20,0,255); break;
   }
 
@@ -214,21 +215,19 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
           float fmax=0;
           int kf=PRM_ReadData(19);
           float a1=PRM_ReadData(21);
-          float a2=a1*a1;
-          int af=PRM_ReadData(22);
           auto weight=[=](float p){
-            return af? a2/(a2+p*p):a1/(a1+p);
+            return a1/(a1+p);
           };
           for(int i=16;i<19;i++){
-            int w=PRM_ReadData10000x(i);
-            if(w==0) break;
-            float f=logger::analyze(w/idegamm,kf);
-            float p=logger::spread/50;
+            int wt=PRM_ReadData10000x(i);
+            if(wt==0) break;
+            logger::rip(wt/idegamm);
+            float f=logger::intensity(kf);
+            float p=logger::spread()/50;
             float g=PRM_ReadData(20)*weight(p);
             f*=g/100;
             if(fmax<f){
               fmax=f;
-              fprom=p;
               fgain=g;
             }
           }
@@ -238,7 +237,7 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
         };
         setTimeout.set([](){
           ffunc();
-          int n2=PRM_ReadData10x(23);
+          int n2=PRM_ReadData10x(12);
           if(n2>0) ilngamm=-0.693/n2;  //-0.693=log(0.5)
           iflag=5;
         },100);
@@ -246,22 +245,8 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
     case 5:{
       int bref=PRM_ReadData100x(14);
       sigma= (bh-bref)+PRM_ReadData(13)*dbh/wrps >0;
-/*      if(ibbase<bh){
-        ibbase=bh;
-        itbase=dcore::tmsec;
-        int td=PRM_ReadData10x(22);
-        ibdecay=ibbase/td/td;
-      }
-      else{
-        int td=PRM_ReadData10x(22);
-        int te=dcore::tmsec-itbase;
-        ibbase=ibdecay*(td*td-te*te);
-        if(ibbase<0) ibbase=0;
-      }
-      fgain=PRM_ReadData(20)*satuate(100-ibbase/PRM_ReadData(21),0,100)/100;*/
       idegamm+=ilngamm*idegamm;
       itugamm+=dtu*idegamm;
-      if(PRM_ReadData(3)==10) logger::stage.eval=satuate(itugamm/10000,0,255);
       break;
     }
   }
@@ -291,25 +276,27 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       zinteg=satuate(zcmd,zmin,ivalue);
     case 5:
     case 6:{
+      int klim=PRM_ReadData(46);
       int ki=satuate(fvalue,0,100);
       zinteg+=(zinteg<ivalue? igrad*zinteg/ivalue : readGrad((24),dcore::tmsec,zinteg))*ki/100*dt;
+      int cp;  //proportional feedback
       if(sigma){
-        zcmd=satuate(zinteg*(100-PRM_ReadData(46))/100,zmin,zmax);
+        cp= (klim&1)? zinteg-zmin:zinteg*klim/100;
       }
       else{
-        int kp1=satuate(bh/50*(int)PRM_ReadData(44)/100,0,PRM_ReadData(46));
-        int kp2=satuate(fvalue*(int)PRM_ReadData(45)/100,0,PRM_ReadData(46));
-        int cp=zinteg*MAX(kp1,kp2)/100;  //P control
-        int pi=PRM_ReadData1000x(42)/2;  //dithering period as 10usec
-        int amp=PRM_ReadData(43);  //dithering amplitude
-        auto msin=[&](int t10us){
-          int w2=t10us%pi;
-          int y=amp*4*w2*(w2-pi)/pi/pi;
-          return ((t10us/pi)&1)? y:-y;
-        };
-        int cd=zmax*msin(itugamm/10)/100;
-        zcmd=satuate(zinteg-(cd>=0? MAX(cp,cd):cp+cd),10,245);
+        int kp1=satuate(bh/50*(int)PRM_ReadData(44)/100,0,klim);
+        int kp2=satuate(fvalue*(int)PRM_ReadData(45)/100,0,klim);
+        cp=zinteg*MAX(kp1,kp2)/100;  //P control
       }
+      int pi=PRM_ReadData1000x(42)/2;  //dithering period as 10usec
+      int amp=PRM_ReadData(43);  //dithering amplitude
+      auto msin=[&](int t10us){
+        int w2=t10us%pi;
+        int y=amp*4*w2*(w2-pi)/pi/pi;
+        return ((t10us/pi)&1)? y:-y;
+      };
+      int cd=zmax*msin(itugamm/10)/100;
+      zcmd=satuate(zinteg-(cd>=0? MAX(cp,cd):cp+cd),10,245);
       zflag=iflag;
       break;
     }

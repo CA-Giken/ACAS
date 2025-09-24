@@ -56,8 +56,9 @@ namespace logger{
   static struct ALOG *data=buf;
   struct ALOG stage;
   static int32_t tzero;
+  static int16_t cval[BUFMIN];
+  static int16_t cvalen;
   int16_t length;
-  int16_t spread;
   static int16_t nsweep,zmark;
   void clear(){
     memset(&stage,0,sizeof(stage));
@@ -78,7 +79,7 @@ namespace logger{
     length++;
     stage.stamp=0xFFFFFFFF;
   }
-  ALOG *trace2(int index){
+  ALOG *traceZ(int index){
     if(index<zmark) return NULL;
     else return trace(index);
   }
@@ -87,85 +88,30 @@ namespace logger{
     else if(index>(int)length-limit()) return buf+(index%limit());
     else return NULL;
   }
-  float N2(int n1,int k){
-    int16_t cval[BUFMIN];
-    int nsamp=length-n1;
-    if(nsamp>BUFMIN) nsamp=BUFMIN;
-    for(int i=0;i<nsamp;i++){
-      cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
-//      printf("%d\n",cval[i]);
-    }
-    spread=nmima<int16_t>(cval,nsamp);
-    return nintens<int16_t>(cval,nsamp,k);
+  int spread(){
+    return nmima<int16_t>(cval,cvalen);
   }
-/*
-  float N2(int n1,int k){
-    int16_t cval[BUFMIN];
-    int nsamp=length-n1;
-    if(nsamp>BUFMIN) nsamp=BUFMIN;
-    for(int i=0;i<nsamp;i++) cval[i]=logger::trace(n1+i)->beta;   //fill cval with logged data
-    float coef[4];
-    int dim=3;
-    int nofs=approx<int16_t>(dim,cval,nsamp,coef);  //fit to the 2nd order polynominal 
-    auto neq=[&](float x){
-      float y=0;
-      x=(x-nofs)/nofs;
-      for(int i=dim-1;i>=0;i--) y=y*x+coef[i];
-      return y;
-    };
-    for(int i=0;i<nsamp;i++){  //cut lower factor
-      int cc=neq(i);
-      int cv=cval[i];
-      cval[i]=cv-cc;
-    }
-    int dim=4;
-    int nofs=approx<int16_t>(dim,cval,nsamp,coef);
-    auto neq=[&](float x){
-      float y=0;
-      x=(x-nofs)/nofs;
-      for(int i=dim-1;i>=0;i--) y=y*x+coef[i];
-      return y;
-    };
-    float c=coef[1];
-    float b=coef[2]*2;
-    float a=coef[3]*3;
-    float D=b*b-4*a*c;
-    if(D<=0) return 0;
-    D=sqrt(D);
-    float x1=(-b-D)/2/a;
-    if(fabs(x1)>nofs) return 0;//k*=fabs(x1)/nofs;
-    float x2=(-b+D)/2/a;
-    if(fabs(x2)>nofs) return 0;//k*=fabs(x2)/nofs;
-    float att=1;
-    if(k>0){
-      for(int i=0;i<nsamp;i++){
-        int cc=neq(i);
-        int cv=cval[i];
-        cval[i]=cv-cc;
-      }
-      att=exp(-variation<int16_t>(cval,nsamp)/100/k);
-    }
-    return fabs(neq(x1)-neq(x2))*att;
+  float intensity(int k){
+    return nintens<int16_t>(cval,cvalen,k);
   }
-  template <typename buffer_t> float variation(buffer_t *dat,int samp){
-    float sig=0;
-    for(int i=0;i<samp;i++){
-      int d=dat[i];
-      sig+=d*d;
+  static void rip2cval(int n1){
+    cvalen=length-n1;
+    if(cvalen>BUFMIN) cvalen=BUFMIN;
+    for(int i=0;i<cvalen;i++){
+      cval[i]=logger::trace(n1+i)->beta;
     }
-    return sqrt(sig/samp);
   }
-*/
-  float analyze(int samp,int k){
+  void rip(int samp){
     if(samp<1000){   //"samp" defined as data count, else as interval in micro second
       int n=length-zmark>samp? length-samp: length-zmark;
-      return N2(n,k);
+      rip2cval(n);
+      return;
     }
     int n1=length-1;
     logger::ALOG *p=logger::trace(n1);
     int ts2=p->stamp;
     for(;;n1--){
-      p=logger::trace2(n1);  //trace down to zmark at most
+      p=logger::traceZ(n1);  //trace down to zmark at most
       if(p==NULL){
         n1++;
         break;
@@ -174,7 +120,7 @@ namespace logger{
         break;
       }
     }
-    return N2(n1,k);
+    rip2cval(n1);
   }
   void sweep(){
 #ifdef ARDUINO

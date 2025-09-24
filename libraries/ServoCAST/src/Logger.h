@@ -40,15 +40,15 @@ namespace logger{
 #endif
   extern ALOG stage;
   extern int16_t length;
-  extern int16_t spread;
   void start();
   void latch();
   int limit();
   ALOG *trace(int index);
-  ALOG *trace2(int index);  //trace to zmark
-  float N2(int nsamp,int th);
+  ALOG *traceZ(int index);  //trace to zmark
   int mark();
-  float analyze(int samp,int th);
+  int spread();
+  float intensity(int th);
+  void rip(int samp);
   void sweep();
 }
 
