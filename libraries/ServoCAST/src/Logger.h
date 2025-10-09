@@ -19,7 +19,7 @@ namespace logger{
   struct ALOG{
     uint32_t stamp;
     uint8_t duty;
-    uint8_t eval;
+    int8_t eval;
     int16_t beta;
     uint8_t mode,cmd;
     uint16_t interval;
@@ -32,7 +32,7 @@ namespace logger{
   struct ALOG{
     uint32_t stamp;
     uint8_t duty;
-    uint8_t eval;
+    int8_t eval;
     uint8_t cmd;
     int16_t beta;
     void print();
@@ -48,7 +48,7 @@ namespace logger{
   int mark();
   int spread();
   float intensity(int th);
-  void rip(int samp);
+  int rip(int samp);
   void sweep();
 }
 

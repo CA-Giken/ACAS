@@ -75,7 +75,7 @@ namespace ble{
         p[2]=chendian(sdt/i);
         ((uint8_t *)(p+3))[0]=spwm/i;
         int x=sval/i;
-        ((uint8_t *)(p+3))[1]=x<0? 0:x>255? 255:x;
+        ((int8_t *)(p+3))[1]=x<-128? -128:x>127? 127:x;
         p[4]=chendian(stens/i);
         Serial.print(srev/i);Serial.print(",");
         Serial.println(stens/i);

@@ -101,11 +101,11 @@ namespace logger{
       cval[i]=logger::trace(n1+i)->beta;
     }
   }
-  void rip(int samp){
+  int rip(int samp){
     if(samp<1000){   //"samp" defined as data count, else as interval in micro second
       int n=length-zmark>samp? length-samp: length-zmark;
       rip2cval(n);
-      return;
+      return n;
     }
     int n1=length-1;
     logger::ALOG *p=logger::trace(n1);
@@ -121,6 +121,7 @@ namespace logger{
       }
     }
     rip2cval(n1);
+    return n1;
   }
   void sweep(){
 #ifdef ARDUINO
