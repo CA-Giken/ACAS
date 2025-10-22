@@ -88,11 +88,19 @@ namespace logger{
     else if(index>(int)length-limit()) return buf+(index%limit());
     else return NULL;
   }
+  int mean(){
+    int sum=0;
+    for(int i=0;i<cvalen;i++) sum+=cval[i];
+    return sum/cvalen;
+  }
   int spread(){
     return nmima<int16_t>(cval,cvalen);
   }
   float intensity(int k){
     return nintens<int16_t>(cval,cvalen,k);
+  }
+  int window(){
+    return logger::trace(length-1)->stamp - logger::trace(length-cvalen)->stamp;
   }
   static void rip2cval(int n1){
     cvalen=length-n1;

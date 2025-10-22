@@ -25,18 +25,19 @@ static uint16_t revs;
 //observer vars
 static float wmax,wh,bh,hcoef1,hcoef2,bf,wro;
 //profile
-static uint8_t iflag,iprof;
-static int16_t ivmax; //duty maximum over the profile
+static uint8_t iflag;
+static int16_t ivmax; //duty maximum over the upper profile
+static int16_t ivmin; //duty maximum over the lower profile
 static int16_t itbase; //base time
 static float ibbase; //bh minimum for every mode
 //controls
 static uint8_t zflag,zovrd;
-static float zinteg,zhold;
+static float zinteg;
 //table
 static uint8_t tbl_index;
 //Ocillation analyzer
 static int16_t fvalue;
-static uint8_t fcount;
+static uint8_t fcount,fcemaph;
 static void (*ffunc)();
 
 /**************************************************************************/
@@ -48,14 +49,15 @@ static int interp(int y1,int y2,int dx,int w){
   else if(w>dx) return y2;
   else return (y2*w+y1*(dx-w))/dx;
 }
-static int readTbl4k(int p,int w,int32_t &dec){
+static int readTbl4k(int p,int w){
   auto x1=PRM_ReadData(p)<<4;
   auto x2=PRM_ReadData(p+2)<<4;
   uint8_t y1,y2;
   if(w<0) w=0;
   if(w>4095) w=4095;
   tbl_index=0;
-  while(x2<w){
+  if(w<x1) return PRM_ReadData(p+1);
+  while(x2<w && x2>=x1){
     x1=x2;
     tbl_index++;
     p+=2;
@@ -64,59 +66,72 @@ static int readTbl4k(int p,int w,int32_t &dec){
   y1=PRM_ReadData(p+1);
   y2=PRM_ReadData(p+3);
   int dx=x2-x1;
-  dec=((int)y2-(int)y1)*1000/dx;
   auto y=interp(y1,y2,dx,w-x1);
   return MAX(0,y);
 }
-static int readProf(int prof_tbl,int prof_tmsec,uint8_t &idx,int32_t &dec){
-  auto hval=readTbl4k(prof_tbl,prof_tmsec,dec);
+static int readProf(int prof_tbl,int prof_tmsec,uint8_t &idx){
+  auto hval=readTbl4k(prof_tbl,prof_tmsec);
   idx=tbl_index;
   return hval;
 }
-static int readProf(int prof_tbl,int idx){
-  return PRM_ReadData(prof_tbl+(idx<<1)+1);
+static int readPoint(int prof,int p1,uint16_t &x1){
+  int adds=prof+(p1<<1);
+  x1=PRM_ReadData(adds)<<4;
+  return PRM_ReadData(adds+1);
 }
-static int readGrad(int prof,int prof_tmsec,int w){
-  int x1=PRM_ReadData(prof)<<4;
-  int y1=PRM_ReadData(prof+1);
-  int x2=PRM_ReadData(prof+2)<<4;
-  int y2=PRM_ReadData(prof+3);
-  for(;;){
-    if(w<=y1 && w>y2){
-      return x2>x1? (y2-y1)*1000/(x2-x1):0;
+static float readGrad(int prof,int tmsec,int yp){
+  float kmax=0;
+  if(tmsec>4000) return kmax;
+  for(int i=0;;i++){
+    uint16_t t1,y1=readPoint(prof,i,t1);
+    if(tmsec<t1) return kmax;
+    uint16_t t2,y2=readPoint(prof,i+1,t2);
+    if(t2<t1) return kmax;
+    if(yp>y2){
+      int dt= t2>t1? (int)t2-(int)t1:1;
+      float k=((int)y2-(int)y1)*1000.0/dt;
+      float ym=k*(tmsec-(int)t1)/1000+y1;
+      if(yp>ym && kmax>k) kmax=k;
     }
-    else if(x2>4000){
-      return 0;
-    }
-    x1=x2;
-    y1=y2;
-    prof+=2;
-    x2=PRM_ReadData(prof+2)<<4;
-    y2=PRM_ReadData(prof+3);
   }
-  return 0;
 }
 static int readTblN(int p,int b,int n){
   if(b<PRM_ReadData(p)) return PRM_ReadData(p+1);
   n=(n-1)<<1;
   if(b>PRM_ReadData(p+n)) return PRM_ReadData(p+n+1);
-  int32_t dummy=0;
-  return readTbl4k(p,b<<4,dummy);
+  return readTbl4k(p,b<<4);
+}
+static int minProf(int prof,int range){
+  uint16_t t1,val=readPoint(prof,0,t1);
+  for(int i=1;i<range;i++){
+    uint16_t t1,y1=readPoint(prof,i,t1);
+    if(val>y1) val=y1;
+  }
+  return val;
+}
+static int maxProf(int prof,int range){
+  uint16_t t1,val=readPoint(prof,0,t1);
+  for(int i=1;i<range;i++){
+    uint16_t t1,y1=readPoint(prof,i,t1);
+    if(val<y1) val=y1;
+  }
+  return val;
 }
 static void setPol(float polr,float poli){
   hcoef1=2*polr;
   hcoef2=polr*polr+poli*poli;
 }
-float compf(float f,float fs){ return f>0? fs/(fs+f):1;}
+float nonlinf(float f,float fs){ return f>0? fs/(fs+f):1;}
 void algor_prepare(){
-  revs=iprof=iflag=zflag=0;
+  revs=iflag=zflag=0;
 }
 uint16_t algor_update(int32_t dtu,int32_t otu){
   if(dtu==0) return 0;
 //Measuring
   auto dt=dtu*1.0e-6;
   auto wrps=2*M_PI/dt;
-  if(revs==0){
+  if(revs==0){  int val=255;
+
     wmax=wh=wro=wrps;
     bh=0;
     setPol(PRM_ReadData(5),0);
@@ -147,17 +162,16 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
   }
 
 //i-Block: base profile
-  int32_t igrad;
-  auto ivalue=readProf((24),dcore::tmsec,iprof,igrad);
+  uint8_t iprof;
+  ivmin=readProf((32),dcore::tmsec,iprof);
   switch(iflag){
     case 0:
       iflag=1;
-      ivmax=ivalue;
+      ivmax=maxProf(24,4);
       ibbase=bh;
-      fvalue=fcount=0;
+      fvalue=fcount=fcemaph=0;
       ffunc=NULL;
     case 1:
-      if(ivmax<ivalue) ivmax=ivalue;
       if(ibbase<bh) ibbase=bh;
       if(wrps>PRM_ReadData10x(8)){
         iflag=2;
@@ -175,7 +189,6 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       }
       break;
     case 2:
-      if(ivmax<ivalue) ivmax=ivalue;
       if(ibbase<bh) ibbase=bh;
       else if(bh<(int)PRM_ReadData100x(9)){
         ibbase=bh;
@@ -186,7 +199,6 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       }
       break;
     case 3:
-      if(ivmax<ivalue) ivmax=ivalue;
       if(ibbase>bh){
         ibbase=bh;
         itbase=dcore::tmsec;
@@ -207,11 +219,10 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
     case 4:
       if(fcount<PRM_ReadData(18)) fcount++;
       else if(ffunc==NULL){
-        ffunc=[](){
+        ffunc=[](){ //Fourier Transformation
           int t0=millis();
           int rval=logger::rip(PRM_ReadData10000x(16));  //rip data by the time window(usec)
           if(rval<PRM_ReadData(18)) logger::rip(PRM_ReadData(18));  //rip by the minimum data count
-          rval=logger::spread();  //value range of ripped data
           int kf=PRM_ReadData(17);
           float f1=logger::intensity(kf/10);
           int kr=kf%10;
@@ -219,10 +230,12 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
             float f2=logger::intensity(kf/10+1);
             f1=(f1*(10-kr)+f2*kr)/10;
           }
-          rval=PRM_ReadData(20)*compf(rval,PRM_ReadData100x(21));
-          fvalue=f1*rval/10;
-          t0=50-(int)(millis()-t0);
+          float nf1=nonlinf(logger::spread(),(int)PRM_ReadData10x(22));
+          float nf2=nonlinf(logger::mean(),(int)PRM_ReadData100x(23));
+          fvalue=(int)PRM_ReadData(20)*f1*sqrt(nf1*nf2)/100;
+          t0=logger::window()/2000-(int)(millis()-t0);
           if(dcore::RunLevel>0) setTimeout.set(ffunc,MAX(20,t0));
+          fcemaph++;
         };
         setTimeout.set([](){
           ffunc();
@@ -235,12 +248,11 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
   }
 
   int zmax=satuate(ivmax*zovrd/100,0,ivmax);
-  int zmin=readProf((24),7);
   int zcmd=zmax;
   switch(zflag){
     case 0:   //speed is low
       zflag=1;
-      zinteg=zhold=0;  //integral
+      zinteg=0;  //integral
     case 1:
       zflag=iflag;
       zovrd=interp(PRM_ReadData(41),100,PRM_ReadData10x(8),wrps);
@@ -253,36 +265,36 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       break;
     case 3:   //down trend
       zflag=iflag;
-      zcmd=satuate(zcmd,zmin,ivalue);
+      zcmd=interp(10,zmax,100,PRM_ReadData(42));
       break;
     case 4:
-      zinteg=satuate(zmax,zmin,ivalue);
-      zcmd=zmax-zmax*(int)PRM_ReadData(42)/100;
       zflag=iflag;
-      break;
+      zinteg=zmax;
+      zcmd=interp(ivmin,zmax,100,PRM_ReadData(43));
     case 5:
     case 6:{
-      int wth=wmax*(int)PRM_ReadData(44)/100;
-      if((PRM_ReadData(44)&1)==0 || wrps>wth){
-        zinteg+=(zinteg<ivalue? igrad*zinteg/ivalue : readGrad((24),dcore::tmsec,zinteg))*satuate(fvalue,0,100)/100*dt;
-      }
-      if(wrps>wth) zhold=zinteg;
-      int fp=satuate((fvalue-(int)PRM_ReadData(45))*(int)PRM_ReadData(46)/100,-100,PRM_ReadData(47));
-      float zp=zinteg-(fp>0? zinteg:zhold)*fp/100;
-      if(PRM_ReadData(47)&1){
-        int zflr=zmax-zmax*(int)PRM_ReadData(47)/100;
-        zcmd=satuate(zp,MIN(zflr,zinteg),zmax);
-      }
-      else zcmd=satuate(zp,10,zmax);
-      int fs=PRM_ReadData100x(48);
-      float b0=bho*compf(bho,fs)*100/fs;
-      float b1=bh*compf(bh,fs)*100/fs;
+      float grad=readGrad((24),dcore::tmsec,zinteg);   //I-control gain
+      int ki=interp(0,100,(int)PRM_ReadData(45)-(int)PRM_ReadData(44),fvalue-(int)PRM_ReadData(44));  //I-control feedback
+      zinteg=zinteg+grad*ki/100*dt;   //update I-control
+      float err=fvalue-(int)PRM_ReadData(52);   //P-control error
+      if(err>0) fcemaph=0;
+      int fs=PRM_ReadData100x(48);   //nonlinear filter for sliding mode
+      float b0=bho*nonlinf(bho,fs)*100/fs;
+      float b1=bh*nonlinf(bh,fs)*100/fs;
       float dbh=(b1-b0)/dt;
       if((b1-(int)PRM_ReadData(49))*(int)PRM_ReadData(50)+dbh >0){  //sliding mode
-        if(zcmd>zmin) zcmd=zmin;
+        zcmd=MIN(ivmin,zinteg);
+      }
+      else if(zcmd==zmax){
+        if(fcemaph<PRM_ReadData(54)){
+          zcmd=satuate(zinteg-err*zinteg*PRM_ReadData(53)/10000,10,zmax);
+        }
+        else{
+          zcmd=satuate(zinteg+zmax*(int)PRM_ReadData(55)/100,10,zmax);
+        }
       }
       switch(PRM_ReadData(3)){
-        case 5:logger::stage.eval=satuate(fp,-128,127);break;
+        case 5:logger::stage.eval=satuate(grad/2,-128,127);break;
         case 6:logger::stage.eval=satuate(b1,-128,127);break;
       }
       zflag=iflag;

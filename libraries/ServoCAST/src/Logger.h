@@ -46,6 +46,8 @@ namespace logger{
   ALOG *trace(int index);
   ALOG *traceZ(int index);  //trace to zmark
   int mark();
+  int mean();
+  int window();
   int spread();
   float intensity(int th);
   int rip(int samp);
