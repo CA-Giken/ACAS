@@ -1,6 +1,7 @@
 # ACE / Autonomy Casting Engine  
-ACE(Autonomy Casting Engine) is a braking system that automatically applies the appropriate brakes under any wind conditions or when using various lures, helping to prevent backlash and simultaneously extend casting distance.
+ACE(Autonomy Casting Engine) is a braking system for the [Baitcasting Reel](https://en.wikipedia.org/wiki/Fishing_reel#Baitcasting_reel). It automatically applies the appropriate brakes under any wind conditions or when using various lures, helping to prevent backlash and simultaneously extend casting distance.
 
+----
 ## Key Performance Requirements
 1. Automonous braking
     - No human adjustment needed
@@ -11,11 +12,18 @@ ACE(Autonomy Casting Engine) is a braking system that automatically applies the 
 3. Maximum distance
     - Do not apply too much brake; use the minimum amount necessary to prevent backlash.
 
-# Caster Burner
-**Caster Burner** is our software designed to realize the requirements of ACE. It enhances and accelerates your casting experience like never before.
+## Methology
+1. Based on Control Engineering
+    - PID Control, Modern Control or Motion Control
+2. Based on AI
+    - Physical AI
 
-## Principal
-**Caster Burner** adopts the real-time feedback control of line tension, maintaining the tension at the lowest possible level.  
+---
+![Caster Burner](casterburner.png)
+**Caster Burner** is our implementation of ACE. It enhances and accelerates your casting experience like never before.
+
+## Principle
+Based on modern control principles, **Caster Burner** provides real-time feedback on line tension, maintaining the tension at the lowest possible level.
 As a result, **Caster Burner** reduces backlash while simultaneously extending casting distance.
 
 ## Our goals
