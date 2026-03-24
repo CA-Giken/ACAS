@@ -26,8 +26,9 @@ static uint16_t cstate;   //control state
 //observer vars
 static float wmax,wh,bh,hcoef1,hcoef2,bfn,wro;
 //digital filter
-static float dfbfn[50];
-#define DFLENGTH (sizeof(dfbfn)/sizeof(dfbfn[0]))
+#define DFLENGTH 50
+static float dfbfn[DFLENGTH];
+static float dfdt[DFLENGTH];
 
 //accel mode
 static int16_t itbase; //base time
@@ -36,10 +37,10 @@ static float ifdt; //impact F*dt
 //PI mode
 static float zinteg,zinitial;
 static int32_t ztmr;
-//Frequency analyse
-static float (*ffunc)(int);
-static int ftime;
-#define FSAMP 50   //Hz
+//f-zero tracer
+static int fznum;
+static float fzvar,fzvar2,fzref;
+
 //controls
 static int umax,ulpro;
 
@@ -78,16 +79,18 @@ static int readPoint(int prof,int p1,int &x1){
   x1=PRM_ReadData(adds)<<4;
   return PRM_ReadData(adds+1);
 }
-static int readGrad(int prof,int yp,int &xp){ //MIN=1000/4000, MAX=1000*256/16
+static int readGrad(int prof,int yp,int &tp){ //MIN=1000/4000, MAX=1000*256/16
+  int grad=0;
   for(int i=0;;i++){
     int t1,y1=readPoint(prof,i,t1);
     int t2,y2=readPoint(prof,i+1,t2);
-    if(t2<t1){ xp=t1; return 0;}
+    if(t2<t1){ tp=t1; return grad;}
+    int dt=t2-t1;
+    grad=(y2-y1)*1000/MAX(10,dt);
     if(yp>y1) yp=y1;
     if(y1>=yp && yp>=y2){
-      xp=interp<int>(t1,t2,y1-y2,y1-yp);
-      int dt=t2-t1;
-      return (y2-y1)*1000/MAX(10,dt);
+      tp=interp<int>(t1,t2,y1-y2,y1-yp);
+      return grad;
     }
   }
 }
@@ -106,26 +109,26 @@ void algor_prepare(){
   revs=cstate=0;
 }
 
-static float dffit(float *p,int nwin,float& k,float &h){  //fit to eqn. as kx+h
-  float zi=0,zx=0,zix=0,zi2=0;
-  for(int i=0;i<nwin;i++){  //linear regression
-    float x=p[i];
-    zi+=i;
-    zi2+=i*i;
+static float dffit(int nwin,float& k,float &h,int Nmin=3,float lwr=-100,float upr=100){  //fit to eqn. as kx+h
+  float zx=0,zy=0,zy2=0,zxy=0,zx2=0;
+  int N=0;
+  float x=0;
+  for(int i=0;i<nwin;x+=dfdt[i++]){  //linear regression
+    float y=dfbfn[i];
+    if(y<lwr || y>upr) continue;
+    N++;
     zx+=x;
-    zix+=i*x;
+    zx2+=SQR(x);
+    zy+=y;
+    zy2+=SQR(y);
+    zxy+=x*y;
   }
-  float a=(nwin*zix-zi*zx)/(nwin*zi2-zi*zi);
-  float b=(zx-a*zi)/nwin;
-  zi=0;
-  for(int i=0;i<nwin;i++){
-    float x=p[i];
-    float d=x-(b+a*i);
-    zi+=SQR(d);
-  }
+  if(N<Nmin) return -1;
+  float a=(N*zxy-zx*zy)/(N*zx2-zx*zx);
+  float b=(zy-a*zx)/N;
   k=a;
   h=b;
-  return zi/nwin;
+  return (zy2 -2*a*zxy -2*b*zy +SQR(a)*zx2 +2*a*b*zx)/N +SQR(b);
 }
 
 static void dfinit(float x =0){
@@ -168,6 +171,8 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
   bfn=bnorm(bh);
   memmove(dfbfn+1,dfbfn,sizeof(dfbfn)-sizeof(dfbfn[0]));
   dfbfn[0]=bfn;
+  memmove(dfdt+1,dfdt,sizeof(dfdt)-sizeof(dfdt[0]));
+  dfdt[0]=dt;
 //Logger
 //logger::stage.omega=round(wrps);
   logger::stage.beta=satuate<int>(PRM_ReadData(7)<100? bh:bfn*100,-32768,32767);
@@ -240,70 +245,62 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
 //steady mode
   ulpro=readProf((32),dcore::tmsec);
   switch(cstate){
-    case 99:{   //enter to steady state(PID control)
+    case 99:   //enter to steady state(PID control)
       cstate=100;
-      zinitial=MAX(ulpro,ucmd);
-      zinteg=0;
+      zinitial=zinteg=MAX(ulpro,ucmd);
       ibbase=0;
       itbase=dcore::tmsec;
-      ztmr=0;
-      ffunc=[](int nwin){ //Oscilation Amplitude
-        float a0,b0,f0=dffit(dfbfn,nwin,a0,b0);
-        float sum1=0;
-        for(int i=0;i<nwin;i++){
-          float d=dfbfn[i]-(b0+i*a0);
-          sum1+=SQR(d);
-        }
-        return sqrt(sum1/nwin);
-      };
-    }
+      fzref=0;
+      fzvar=fzvar2=fznum=ztmr=0;
     case 100:{
       int tms=dcore::tmsec-itbase;  //steady mode elapsed time
+      auto ffunc=[&](){
+        int nwin=satuate<int>(PRM_ReadData1000x(41)/dtu,3,DFLENGTH);
+        int ntor=satuate<int>(nwin*PRM_ReadData(44)/100,3,nwin);
+        float a0,b0,f0=dffit(nwin,a0,b0,ntor,-(int)PRM_ReadData(43),PRM_ReadData(42));
+        if(f0<0) return bfn;
+        float std=sqrt(f0);
+        return 4*std-(int)PRM_ReadData(45);
+      };
 //digital differentiator
       float vdfbk=(dfbfn[0]-dfbfn[1])/dt;
-      int nwin=PRM_ReadData1000x(40)/dtu;
-      if(nwin>=3){
-        float a0,b0,f0=dffit(dfbfn,nwin,a0,b0);
-        vdfbk=-a0/dt;
-      }
+      float a0,b0,f0=dffit(PRM_ReadData1000x(40)/dtu,a0,b0);
+      if(f0>=0) vdfbk=-a0;
+//canceller
+      float zdcan=MAX(0,bh)/wrps*PRM_ReadData(52);    //duty cmd by disturbance canceller
 //force control
-      float zbfn=bfn;
-      auto zbfsel=true;
-      if(bfn<PRM_ReadData(49) && tms>PRM_ReadData(41) && dtu>3000){
-        int nwin=satuate<int>(PRM_ReadData1000x(41)/dcore::interval,PRM_ReadData(42),DFLENGTH);
-        zbfn=ffunc(nwin)*6*PRM_ReadData(43)/100-(int)PRM_ReadData(44);
-        zbfsel=false;
-        if(PRM_ReadData(7)>=100) logger::stage.beta=satuate<int>(zbfn*100,-32768,32767); 
+      float bffbk=bfn;
+      if(bfn<PRM_ReadData(42)){
+        zdcan=0;
+        if(PRM_ReadData(49)>0 && tms>PRM_ReadData(49)) bffbk=ffunc();
       }
-      float vdcmd=(0-zbfn)*PRM_ReadData(48);
+      if(PRM_ReadData(7)>=100) logger::stage.beta=satuate<int>(bffbk*100,-32768,32767); 
+      float vdcmd=(0-bffbk)*PRM_ReadData(48);
 //velocity diff control
-      float vderr=vdfbk-vdcmd;
-      float zpcmd=vderr*PRM_ReadData(50)/100;  //duty cmd by v-diff
-      float zdcan= zbfsel? bh/wrps*PRM_ReadData(52):0;    //duty cmd by disturbance canceller
-      float zucmd=MAX(-(int)PRM_ReadData(51),zpcmd)-zdcan;
-      int tgrad,zgrad=readGrad((24),umax-umax*zinteg/100,tgrad);
-      if(tms>PRM_ReadData(53)){
-        float ifbk= (PRM_ReadData(53)&1)? zucmd*PRM_ReadData(54):zpcmd;
-        zinteg=satuate<float>(zinteg-ifbk*dt*zgrad/100,0,100);   //I-control for v-diff
+      float vderr=vdcmd-vdfbk;
+      float zpcmd=vderr*PRM_ReadData(51)/100;  //duty cmd by v-diff
+      float zucmd=satuate<float>(zpcmd+zdcan,-100,PRM_ReadData(53));
+      if(tms>PRM_ReadData(54)){
+        int tgrad,zgrad=readGrad((24),zinteg,tgrad)*umax/100;
+        zinteg=satuate<float>(zinteg-zucmd*zgrad/100*dt,ulpro,zinitial);   //I-control for v-diff
       }
-      float zbase=interp<float>(zinitial,ulpro,100,zinteg);
 //output
-      ucmd=satuate<float>(zbase-zbase*zucmd/100,ulpro,zinitial);
+      ucmd=satuate<float>(zinteg+zinteg*zucmd/100,ulpro,zinitial);
 //landing detection
       if(wrps<wmax*(int)PRM_ReadData(60)/100){
-        if(zbfn<(int)PRM_ReadData(61)){
-          if((ztmr+=dtu)>PRM_ReadData1000x(62)) cstate=200;
+        if(bffbk<0){
+          if((ztmr+=dtu)>PRM_ReadData1000x(61)) cstate=200;
         }
         else ztmr= ztmr>dtu? ztmr-dtu:0;
       }
       switch((PRM_ReadData(7)/10)%10){
-        case 1:logger::stage.eval=satuate<int>(ftime*10,-128,127);break;
-        case 4:logger::stage.eval=satuate<int>(zgrad/10,-128,127);break;
+        case 1:logger::stage.eval=satuate<int>((micros()-tstamp)/10,-128,127);break;
+        case 4:logger::stage.eval=satuate<int>(zdcan,-128,127);break;
         case 5:logger::stage.eval=satuate<int>(vdcmd/10,-128,127);break;
         case 6:logger::stage.eval=satuate<int>(zpcmd,-128,127);break;
-        case 7:logger::stage.eval=satuate<int>(zdcan,-128,127);break;
-        case 8:logger::stage.eval=satuate<int>(zbfn,-128,127);break;
-        case 9:logger::stage.eval=satuate<int>(zinteg,-128,127);break;
+        case 7:logger::stage.eval=satuate<int>(zucmd,-128,127);break;
+        case 8:logger::stage.eval=satuate<int>(fzref,-128,127);break;
+        case 9:logger::stage.eval=satuate<int>(zinteg-100,-128,127);break;
       }
       break;
     }
@@ -311,8 +308,5 @@ uint16_t algor_update(int32_t dtu,int32_t otu){
       ucmd=umax;
       break;
   }
-  switch(PRM_ReadData(7)%10){
-    case 5: logger::stage.eval=satuate<int>((micros()-tstamp)/10,-128,127); break;
-  }
-  return ucmd;
+  return ucmd; 
 }
