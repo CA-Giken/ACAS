@@ -4,15 +4,13 @@
 #ifdef ARDUINO
 #include  "Arduino.h"
 #else
+#include <stdlib.h>
 typedef unsigned char uint8_t;
 typedef unsigned short uint16_t;
 typedef unsigned long uint32_t;
 typedef short int16_t;
+typedef __int8_t int8_t;
 #endif
-
-#define   POLYNOMINAL 4
-#include  "../../CA_Math/napprox.h"
-#include  "../../CA_Math/nintens.h"
 
 namespace logger{
 #ifdef TARGET_NRF52840
@@ -44,13 +42,6 @@ namespace logger{
   void latch();
   int limit();
   ALOG *trace(int index);
-  ALOG *traceZ(int index);  //trace to zmark
-  int mark();
-  int mean();
-  int window();
-  int spread();
-  float intensity(int th);
-  int rip(int samp);
   void sweep();
 }
 

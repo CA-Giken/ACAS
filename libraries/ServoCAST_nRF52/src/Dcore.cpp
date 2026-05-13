@@ -16,19 +16,40 @@ static NRF52_MBED_Timer ITimer1(NRF_TIMER_4);   //Debouncer and PWM blocker
 
 #define LENGTH(x) (sizeof(x))/(sizeof(x[0]))
 
+//#define DUMMYLOG
+#ifdef DUMMYLOG
+#include "castlog.h"
+#endif
+
 namespace dcore{//DC core
   uint8_t RunLevel;
-  uint32_t tusec;
-  uint16_t tmsec;
+  uint32_t Tusec;
+  uint16_t Tmsec;
+  uint32_t Interval;
+  int32_t Accel;  //rev/s**2
   static StartCB_t start_callback;
   static ContCB_t cont_callback;
   static EndCB_t end_callback;
-  static uint16_t swdelay;
   static void init();
+
+  static rtos::Thread thread(osPriorityHigh);  //rotation sensor
+  static rtos::Semaphore sema;
+  static long wdt;
+  static volatile int32_t Tm;
+  static volatile uint32_t dtsum,dt_1;
+  static uint8_t ndiv,cdiv,Nint,istat;
+  static mbed::InterruptIn* irq;
+  static uint8_t DI;
+  static uint16_t debounce=0;
+//methods for sensing(pin interrupt)
+  static void intr();
+  static void start(int);
+  static void stop();
+  static void task();
 }
 
 namespace pwm{//methods for gate on(turn pwm pulse high)
-  static uint8_t ndiv=1;
+  static uint8_t pdiv=1;
   static uint8_t DO;//digital out pin
   static uint16_t Count; //Switch count
   static uint16_t Interval; //Switch interval
@@ -55,29 +76,6 @@ namespace pwm{//methods for gate on(turn pwm pulse high)
   void startN(uint32_t t_rev);
 }
 
-namespace sens{
-  static rtos::Thread thread(osPriorityHigh);  //rotation sensor
-  static rtos::Semaphore sema;
-  static long wdt;
-  static volatile int32_t Tm,Tb;
-  static volatile uint32_t Interval,Interval_1;
-  static uint8_t ndiv,cdiv,Nint;
-  static mbed::InterruptIn* irq;
-  static uint8_t DI;
-  static uint16_t debounce=0;
-//methods for sensing(pin interrupt)
-  static void intr();
-  static void start();
-  static void stop();
-  static void task();
-}
-
-namespace debouncer{
-  static uint16_t Tcmd;  //Duty command
-  static uint16_t Ton; //Turn-on time
-  static volatile uint32_t Interval;
-}
-
 namespace pwm{//methods for pwm
   void init(){
     off();
@@ -94,7 +92,7 @@ namespace pwm{//methods for pwm
       Block=true;
       Ton=Tact;
       Tact=0;
-      sens::start();
+      dcore::start(0);
     }
   }
   static void intr_off2(){
@@ -104,11 +102,11 @@ namespace pwm{//methods for pwm
     Tact=0;
     if(Tirqe>0) ITimer1.setInterval(Tirqe,[](){
       ITimer1.setFrequency(1,[](){});
-      sens::start();
+      dcore::start(0);
     });
     else{
       ITimer1.setFrequency(1,[](){});
-      sens::start();
+      dcore::start(0);
     }
   }
   static void intr_on(){
@@ -119,8 +117,8 @@ namespace pwm{//methods for pwm
     Count--;
     if(!Block){
       int32_t tnow=micros();
-      int32_t tnex=sens::Tm+sens::Interval-T_WAIT;
-      int32_t tnex2=sens::Tm+sens::Interval*13/14;
+      int32_t tnex=dcore::Tm+dcore::Interval-T_WAIT;
+      int32_t tnex2=dcore::Tm+dcore::Interval*13/14;
       if(tnex>tnex2) tnex=tnex2;
       Treq=(long)Interval*Duty>>8;
       tnex=tnex-tnow;
@@ -142,10 +140,10 @@ namespace pwm{//methods for pwm
           if(tnex>T_WAIT){
             ITimer1.setInterval(tnex,[](){
               ITimer1.setFrequency(1,[](){});
-              sens::start();
+              dcore::start(0);
             });
           }
-          else sens::start();
+          else dcore::start(0);
         }
       }
       else{
@@ -170,25 +168,14 @@ namespace pwm{//methods for pwm
     else Treq=0;
   }
   void start1(uint32_t trev){
-//    uint16_t pcnt=trev/Tpwm[0];
-//    pcnt|=1; //division should be odd number
-    uint16_t pcnt= ndiv==1? 3: ndiv==2? 4:3;
-    Interval=trev/pcnt;
+    Interval=trev/pdiv;
     start();
-    Count=pcnt-1;
+    Count=pdiv-1;
     Block=false;
   }
   void startN(uint32_t trev){
-/*    int tf=trev*130/400;
-    uint16_t *tbl=Tpwm;
-    if(tf>Tpwm[sizeof(Tpwm)/sizeof(Tpwm[0])-1]){
-      if(tf/2>Tpwm[0]) tbl++;
-    }
-    else{
-      while(tf>*tbl) tbl++;
-    }*/
     int tw=Tpwm[Ipwm];
-    int tf=trev/(ndiv==1? 4: ndiv==2? 6:2);
+    int tf=trev/(pdiv*2);
     int dw=tw-tf;
     if(dw>0){
       if(dw<200) tw=Tpwm[Ipwm-1];
@@ -209,6 +196,25 @@ namespace pwm{//methods for pwm
     else Count=99;  //Extend duration
     Block=false;
   }
+  void startE(uint32_t te,int count){
+    ITimer0.setFrequency(1,[](){});
+    int tdly=T_BOUNCE;
+    Treq=0;
+    if(Duty>0){
+      Treq=tdly=te*11/16;
+      on();
+    }
+    if(count==0){
+      Ton=Tact;
+      Tact=0;
+    }
+    ITimer1.setInterval(tdly,[](){
+        off();
+        dcore::start(0);
+        Tact+=Treq;
+        ITimer1.setFrequency(1,[](){});
+     });
+  }
   void sweep(uint32_t duration){
     Interval=Tpwm[LENGTH(Tpwm)-1];
     Count=duration/Interval;
@@ -227,125 +233,94 @@ namespace pwm{//methods for pwm
   }
 }
 
-namespace debouncer{
-  void init(){ Interval=Tcmd=Ton=0;}
-  void intr_ready(){
-    sens::start();
-    ITimer0.setFrequency(1,[](){});
-  }
-  void intr_off(){
-    pwm::off();
-    ITimer1.setFrequency(1,[](){});
-  }
-  void start(uint16_t dtn,uint16_t dto){
-    if(dto==0){  //wait half turn
-      ITimer0.setInterval(T_BOUNCE,intr_ready);
-      ITimer1.setFrequency(1,[](){});
-      Ton=0;
-    }
-    else{
-      int dt_1=(int)dto/30;
-      int dt0=(int)dtn/30;
-      int a=-dt0+dt_1;
-      int dtx=(int)dtn;
-      if(a>0){
-        int v0=(-(dt0*dt0)+(dt_1*dt_1)+2*(dt_1*dt0));
-        int d0=dt0*dt_1*(dt0+dt_1);
-//      dtx=-(-v0+v0*std::sqrt(1+2.0*d0*a/v0/v0))/a *10;  //theorial
-        int x=d0/v0;
-        dtx=(x-x*x*a/v0/4) *30;  //approx
-      }
-      uint16_t t1= Interval==0? dtx*4/5:dtx*6/7;
-      Interval=t1;
-      ITimer0.setInterval(t1,intr_ready);
-      t1-=50;
-      if(t1>T_INTR_MIN && Tcmd>T_PWM_MIN){
-        Ton= Tcmd<t1? Tcmd:t1;
-        pwm::on();
-        ITimer1.setInterval(Ton,intr_off);
-      }
-      else{
-        ITimer1.setFrequency(1,[](){});
-        Ton=0;
-      }
-    }
-  }
-}
-
 //utility
 static int16_t log_lat;
 static void log_pre();
 static void log_post();
 
-namespace sens{
-  void init(){ wdt=Interval=Interval_1=cdiv=0;}
+namespace dcore{
   void stop(){
-    irq->rise(NULL);
+    if(istat==2) irq->rise(NULL); //Pin disabled
+    istat=0;
   }
-  void start(){
-    irq->rise(mbed::callback((voidFuncPtrParam)intr, (void *)NULL));
+  void start(int delay){ //delay in usec
+    if(istat!=0) return;
+    if(delay==0){
+      irq->rise(mbed::callback((voidFuncPtrParam)intr, (void *)NULL));
+      istat=2;  //Pin intr enabled
+    }
+    else{
+      istat=1;  //Pin intr enable queued
+      ITimer0.setInterval(delay,[](){
+        if(istat==1){
+          irq->rise(mbed::callback((voidFuncPtrParam)intr, (void *)NULL));
+          istat=2;  //Pin intr enabled
+        }
+        ITimer0.setFrequency(1,[](){});
+      });
+    }
+  }
+  int accel(int t_1,int t0){ //as usec
+    int a=(t_1-t0)*20000/t_1;
+    a=a*10000/t0;
+    return a*10000/(t_1+t0);
   }
   void intr(){
     stop();
     long tnow=micros();
-    if(tnow-Tb<debounce){
-      start();
-      Tb=tnow;
-      return;
-    }
     long dt=tnow-Tm;
-    Tm=Tb=tnow;
-    switch(dcore::RunLevel){
+    Tm=tnow;
+    switch(RunLevel){
     case 0:{
-      debouncer::start(dt,0);
-      Interval_1=dt;
-      int tc=dt*(ndiv+1);
+//      start(T_BOUNCE);
+      pwm::startE(dt,0);
+      RunLevel=1;
+      dtsum=0;
+      break;
+    }
+    case 1:{
+//      start(T_BOUNCE);
+      pwm::startE(dt,0);
+      dtsum=dt_1=dt;
+      int tc=dt*ndiv;
       if(tc<20000){
-        dcore::RunLevel=1;
+        RunLevel=2;
+        if(ndiv>1) cdiv=ndiv-2;
+        else dtsum=cdiv=0;
         sema.release();
       }
+      else RunLevel=0;
       break;
     }
-    case 1:
-      debouncer::start(dt,0);
+    case 2:
+      RunLevel=3;
+    case 3:
+    case 4:
+      Accel=accel(dt_1,dt)/ndiv;
       switch(cdiv){
-      case 0:
-        if(ndiv){
-          Interval_1+=dt;
-          cdiv= ndiv==1? 1:3;
-        }
-        else{
-          Interval_1=dt;
-          dcore::RunLevel=2;
-        }
-        break;
-      case 3:
-        Interval_1+=dt;        
-        cdiv--;
-        break;
       case 2:
-        Interval+=dt;
+      case 1:
+//        start(T_BOUNCE);
+        pwm::startE(dt,cdiv);
+        dtsum+=dt;
         cdiv--;
         break;
-      case 1:
-        Interval+=dt;
-        dcore::RunLevel=2;
+      case 0:
+        Interval=dtsum+dt;
+        dtsum=0;
+        sema.release();
+        if(RunLevel==3){
+//          start(T_BOUNCE);
+          pwm::startE(dt,0);
+          cdiv=ndiv-1;
+        }
+        else{  //RunLevel==4
+          RunLevel=5;
+          pwm::start1(Interval);
+        }
         break;
       }
       break;
-    case 2:
-      debouncer::start(Interval+=dt,Interval_1);
-      dcore::RunLevel=3;
-      sema.release();
-      break;
-    case 3:
-      pwm::Ton=debouncer::Ton;      
-      debouncer::start(dt,Interval);
-      Interval=dt;
-      sema.release();
-      break;
-    case 4:
-      dcore::RunLevel=5;
     case 5:
       Interval=dt;
       pwm::start1(dt);
@@ -357,111 +332,110 @@ namespace sens{
       sema.release();
       break;
     }
+    dt_1=dt;
   }
   void task(){
   WAIT:
     sema.acquire();
-    switch(dcore::RunLevel){
-    case 1:
-      Serial.print("RunLevel 1 / ");
-      Serial.println(Interval_1);
+    switch(RunLevel){
+    case 2:
+      Serial.print("RunLevel 2");
       wdt=setTimeout.set([](){
-        Serial.println("sens wdt:RunLevel 1=>0");
-        dcore::init();
+        Serial.println("sens wdt:RunLevel 2=>0");
+        init();
       },20);
-      (*dcore::start_callback)();
+      (*start_callback)();
       logger::start();
       break;
     case 3:
-      dcore::tmsec=(dcore::tusec+=Interval)/1000;
+#ifndef DUMMYLOG
+      Tmsec=(Tusec+=Interval)/1000;
+#else
+      if(logger::length<400)
+        Tmsec=(Tusec+=castdat[logger::length][0])/1000;
+      else
+        Tmsec=(Tusec+=Interval)/1000;
+#endif
       log_pre();
-      debouncer::Tcmd=(*dcore::cont_callback)(Interval,pwm::Ton);
+#ifndef DUMMYLOG
+      pwm::Duty=(*cont_callback)(Interval,pwm::Ton);
+#else
+      (*cont_callback)(castdat[logger::length][0],0);
+      pwm::Duty=10;
+#endif
       log_post();
-/*      if(logger::length()==0){
-        Serial.print("RunLevel 3 / ");
-        Serial.print(Interval_1);
-        Serial.print(" / ");
-        Serial.print(Interval);
-        Serial.print(" / ");
-        Serial.println(debouncer::Interval);
-      }
-      if(dcore::RunLevel>3){
-        Serial.print("Runlevel 3=>");
-        Serial.println(dcore::RunLevel);
-      }*/
       logger::latch();
       setTimeout.clear(wdt);
       wdt=setTimeout.set([](){
         Serial.println("sens wdt:RunLevel 3=>0");
-        (*dcore::end_callback)();
-        dcore::init();
+        (*end_callback)();
+        init();
       },20);
       break;
     case 5:
     case 6:
-      dcore::tmsec=(dcore::tusec+=Interval)/1000;
+#ifndef DUMMYLOG
+      Tmsec=(Tusec+=Interval)/1000;
+#else
+      if(logger::length<400)
+        Tmsec=(Tusec+=castdat[logger::length][0])/1000;
+      else
+        Tmsec=(Tusec+=Interval)/1000;
+#endif
       log_pre();
-      pwm::Duty=(*dcore::cont_callback)(Interval,pwm::Ton);
+#ifndef DUMMYLOG
+      pwm::Duty=(*cont_callback)(Interval,pwm::Ton);
+#else
+      (*cont_callback)(castdat[logger::length][0],castdat[logger::length][0]*castdat[logger::length][1]/256);
+      pwm::Duty=10;
+#endif
       log_post();
       logger::latch();
       if(wdt!=0) setTimeout.clear(wdt);
       wdt=setTimeout.set([](){
         pwm::Duty=170;
-        stop();
-//        pwm::stop();
         pwm::sweep(1000000L);  //usec
-        setTimeout.set(dcore::init,1000);  //msec
+        setTimeout.set(init,1000);  //msec
+        RunLevel=0;
         Serial.println("sens wdt:RunLevel 6=>0");
-        (*dcore::end_callback)();
+        (*end_callback)();
       },20);
       break;
     }
     goto WAIT;
   }
-}
 
-namespace dcore{
   void init(){
     pwm::init();
-    sens::init();
-    debouncer::init();
-    sens::start();
-    RunLevel=0;
-    tusec=0;
+    wdt=dt_1=dtsum=Interval=Tmsec=Tusec=RunLevel=0;
     ITimer0.setFrequency(1,[](){});
     ITimer1.setFrequency(1,[](){});
+    start(0);
   }
   void shift(){
-    if(RunLevel==3){
-      RunLevel=4;
-      if(swdelay>0){
-        setTimeout.set([](){
-          RunLevel=6;
-        },swdelay);
-      }
+    switch(RunLevel){
+      case 3: RunLevel=4; break;
+      case 5: RunLevel=6; break;
     }
   }
-  void config(int DI,int DO,int div,int boun,int swdelay,int note){
-    sens::DI=DI;
-    pwm::DO=DO;
-    pwm::ndiv=sens::ndiv=div;
-    sens::debounce=boun;
-    dcore::swdelay=swdelay;
+  void config(int pi,int po,int div,int note){
+    DI=pi;
+    pwm::DO=po;
+    pwm::pdiv=ndiv=div;
     pwm::Ipwm= note<1? 1: note>pwm::Npwm-2? pwm::Npwm-2:note;
   }
   void run(StartCB_t cb_start,ContCB_t cb_cont,EndCB_t cb_end){
     start_callback=cb_start;
     cont_callback=cb_cont;
     end_callback=cb_end;
-    sens::Tm=(sens::Tb=micros())-1000000;
-    sens::Nint=digitalPinToInterrupt(sens::DI);
-    sens::irq = new mbed::InterruptIn(digitalPinToPinName(sens::Nint));
-    sens::thread.start(mbed::callback(sens::task));
+    Nint=digitalPinToInterrupt(DI);
+    irq=new mbed::InterruptIn(digitalPinToPinName(Nint));
+    istat=0;
+    thread.start(mbed::callback(task));
     pwm::off();
+//    attachInterrupt(Nint, intr, RISING);
+    pinMode(DI,INPUT); //disable pullup after attachInterrupt
     init();
-    attachInterrupt(sens::Nint, sens::intr, RISING);
-    pinMode(sens::DI,INPUT); //disable pullup after attachInterrupt
-    
   }
   void sleep(uint16_t ms){
     long t=millis();
@@ -474,11 +448,11 @@ namespace dcore{
 
 void log_pre(){
   log_lat=micros();
-  logger::stage.stamp=dcore::tusec;
-  logger::stage.latency=log_lat-sens::Tm;
-  logger::stage.interval=sens::Interval;
+  logger::stage.stamp=dcore::Tusec;
+  logger::stage.latency=log_lat-dcore::Tm;
+  logger::stage.interval=dcore::Interval;
   logger::stage.mode=dcore::RunLevel;
-  logger::stage.duty=((uint32_t)pwm::Ton<<8)/sens::Interval;
+  logger::stage.duty=((uint32_t)pwm::Ton<<8)/dcore::Interval;
 }
 void log_post(){
   logger::stage.cmd=pwm::Duty;
