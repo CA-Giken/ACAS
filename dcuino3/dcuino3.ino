@@ -3,13 +3,15 @@
 #include <ServoCAST_nRF52.h>
 
 //Algor.cpp
-extern void algor_prepare();
-extern uint16_t algor_update(int32_t time,int32_t duty);
-extern uint8_t algor_param[8*8];
+namespace algor{
+extern void prepare();
+extern uint16_t update(int32_t time,int32_t duty);
+extern uint8_t param[8*8];
+}
 
 void setup() {
   Serial.begin(115200);
-  param::run(algor_param,sizeof(algor_param));
+  param::run(algor::param,sizeof(algor::param));
 
   int di_sen=getPin(PRM_ReadData(0));
   int do_fet=getPin(PRM_ReadData(1));
@@ -18,14 +20,14 @@ void setup() {
   dcore::config(di_sen,do_fet,2,PRM_ReadData(6)%10);
   dcore::run(
     [](){//start callback
-      algor_prepare();
+      algor::prepare();
       NRF_WDT->CONFIG=0x01;     // Configure WDT to run when CPU is asleep
       NRF_WDT->CRV=3276L*3;      // Timeout[s] = (CRV-1)/32768
       NRF_WDT->RREN=0x01;       // Enable the RR[0] reload register
       NRF_WDT->TASKS_START=1;   // Start WDT
     },
     [](int32_t dt,int32_t on_dt){//cyclic callback
-      uint16_t d=algor_update(dt,on_dt);
+      uint16_t d=algor::update(dt,on_dt);
       return d;
     },
     [](){//end callback 
