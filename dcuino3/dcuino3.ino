@@ -1,23 +1,25 @@
 #include <SetTimeout.h>
 #include <ServoCAST.h>
-#include <ServoCAST_nRF52.h>
+#include <DcoreN52.h>
+#include <BleN52.h>
 
 //Algor.cpp
+extern uint8_t param_table[];
+extern uint8_t param_table_length;
 namespace algor{
 extern void prepare();
 extern uint16_t update(int32_t time,int32_t duty);
-extern uint8_t param[8*8];
 }
 
 void setup() {
   Serial.begin(115200);
-  param::run(algor::param,sizeof(algor::param));
+  param::run(param_table,param_table_length);
 
-  int di_sen=getPin(PRM_ReadData(0));
-  int do_fet=getPin(PRM_ReadData(1));
+  int di_sen=getDigitalPin(PRM_ReadData(0));
+  int do_fet=getDigitalPin(PRM_ReadData(1));
   pinMode(di_sen,INPUT);  //rotation sensor
   pinMode(do_fet,OUTPUT);  //FET
-  dcore::config(di_sen,do_fet,2,PRM_ReadData(6)%10);
+  dcore::config(di_sen,do_fet,2,PRM_ReadData(6)%10,PRM_ReadData(6)/10);
   dcore::run(
     [](){//start callback
       algor::prepare();
@@ -55,9 +57,5 @@ void setup() {
 }
 
 void loop() {
-  if(setTimeout.spinOnce()==NULL){
-    NRF_WDT->RR[0]=WDT_RR_RR_Reload;
-    if(millis()>100 && dcore::RunLevel==0) dcore::sleep(10);
-    logger::sweep();
-  }
+  dcore::spin();
 }

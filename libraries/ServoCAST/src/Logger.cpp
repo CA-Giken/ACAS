@@ -29,10 +29,10 @@ namespace logger{
   static struct ALOG buf[1440];
   void ALOG::print(){
 #ifdef ARDUINO
-    Serial.print(stamp); Serial.print(" ");
-    Serial.print(duty); Serial.print(" ");
-    Serial.print(beta); Serial.print(" ");
-    Serial.print(eval); Serial.print(" ");
+    Serial.print(stamp); Serial.print(" "); //int32
+    Serial.print(duty); Serial.print(" "); //int8
+    Serial.print(beta); Serial.print(" "); //int16
+    Serial.print(eval); Serial.print(" "); //int8
     Serial.print(interval); Serial.print(" ");
     Serial.print(mode); Serial.print(" ");
     Serial.print(latency); Serial.print(" ");
