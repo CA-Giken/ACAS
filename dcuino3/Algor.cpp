@@ -1,3 +1,4 @@
+#include "Dcore.h"
 //#include  "QPL.h"
 
 //Macros
@@ -34,17 +35,19 @@ float bh;             //Q.13
 float hcoef1;         //Q.23
 float hcoef2;         //Q.17
 float bfn;            //Q.24
+float kcoef1;         //Q.23
+float kcoef2;         //Q.17
+float bfk;          //Q.23
+float sbfk;          //Q.18
 float duty;           //Q.31
 //digital filter
 float dfbfn[80];  //Q.24
-float dfdet[80];  //Q.24
+//float dfdet[80];  //Q.24
 float dfdt[20];  //Q.36
 
 //accel mode
 uint16_t ioride;
 uint32_t istamp;
-uint16_t istrev;
-float idfder;      //0-10000
 float icorrz;      //sum
 float icorrl;      //local minimum
 int32_t icorrs;     //index
@@ -52,6 +55,7 @@ int32_t icorrd;    //denominator
 //PI mode
 float zinteg;    //0-300
 float zinitial;  //0-300
+uint32_t zreboun;
 uint16_t zpprof;
 
 /**************************************************************************/
@@ -103,65 +107,24 @@ int readGrad(int prof,int tp,int yp){ //MIN=1000/4000, MAX=1000*256/16
   for(int i=0;;i++){
     int t1,y1=readPoint(prof,i,t1);
     int t2,y2=readPoint(prof,i+1,t2);
-    if(t2<t1) break;
-    if(y2>yp) continue;
+    if(tp<t1 || t2<t1) break;
+    if(yp<y2) continue;
     int dt=t2-t1;
     int a=(y2-y1)*1000/MAX(10,dt);
     if(grad>a) grad=a;
-    if(t2>tp) break;
+    if(tp<t2) break;
   }
   return grad;
 }
-void setPol(int polr,int poli){
-  hcoef1=2*polr;
-  hcoef2=polr*polr+poli*poli;
+void setPol(int polr,int poli,float& c1,float& c2){
+  c1=2*polr;
+  c2=polr*polr+poli*poli;
 }
-
-void dfpush(float dt,float bf,float db){  //(Q16.20,Q16.8)
+void dfpush(float dt,float bf){  //(Q16.20,Q16.8)
   memmove(dfdt+1,dfdt,sizeof(dfdt)-sizeof(dfdt[0]));
   dfdt[0]=dt;  //dt;
   memmove(dfbfn+1,dfbfn,sizeof(dfbfn)-sizeof(dfbfn[0]));
   dfbfn[0]=bf;
-  memmove(dfdet+1,dfdet,sizeof(dfdet)-sizeof(dfdet[0]));
-  dfdet[0]=db;
-}
-float dfder(int nwin,float *eval,int offset =0){  //Q.0()
-  if(nwin<3){
-    if(eval!=NULL) *eval=0;
-    if(nwin==2) return (dfbfn[offset+1]-dfbfn[offset])/dfdt[offset];
-    else return 0;
-  }
-  float zx=0,zy=0,x=0,y=0;
-  float zy2=0,zxy=0,zx2=0;
-  for(int i=offset,n=offset+nwin;i<n;i++){  //linear regression
-    y=dfbfn[i];
-    zx+=x;
-    zx2+=SQR(x);
-    zy+=y;
-    zy2+=SQR(y);
-    zxy+=x*y;
-    x+=dfdt[i];
-  }
-  float a1=zxy*nwin-zx*zy;
-  float a2=zx2*nwin-zx*zx;
-  float a=a1/a2;
-  if(eval==NULL) return a;
-  float b=(zy-a*zx)/nwin;
-//  *eval= (zy2 -a*zxy*2 -b*zy*2 +SQR(a)*zx2 +a*b*zx*2)/nwin +SQR(b);  //=sigma^2
-  x=0;
-  zx=0;    //as cross count
-  zx2=0;   //as sigma
-  for(int i=offset,n=offset+nwin;i<n;i++){
-    y=a*x+b;   //Q.20 (17+34=20)+(14)<<6
-    float y1=dfbfn[i]; //Q.20
-    float y2=dfbfn[i+1];
-    if((y1>y && y2<y)||(y1<y && y2>y)) zx=zx+1;
-    zx2+=SQR(y-y1);     //Q.9  (20+20)
-    x+=dfdt[i];       //Q.34 (36)>>2
-  }
-//  *eval=zx2/nwin;
-  *eval=zx2*zx/nwin/nwin;
-  return a;
 }
 void prepare(){
   ucmd=revs=cstate=0;
@@ -174,14 +137,21 @@ uint16_t update(int32_t dtu,int32_t dut8){
   float dt=(float)dtu/(1L<<20);  //Q.36=dtu<<16
   wrps=m_2pi/dt;                 //(18)=(28+26)/(36)=(28+26>>16)/(36>>16)
   duty=(float)dut8/256;          //Q.31
+  float bn50=interp<int>(PRM_ReadData100x(12),PRM_ReadData100x(13),100,(int)icorrs);
+  auto bnorm=[&](float b){
+    float r=1;  //Q.10
+    if(b>0) r=bn50/(bn50+b);
+    return b*r*100/bn50;
+  };
   if(revs==0){
     wmax=wh=wro=wrps;
     bh=m_2pi*(int)dcore::Accel;   //Q.13 (28)>>15
-    setPol(PRM_ReadData(10),0);
-    idfder=bfn=0;
+    setPol(PRM_ReadData(10),0,hcoef1,hcoef2);
+    setPol(PRM_ReadData(14),0,kcoef1,kcoef2);
+    sbfk=0;
+    bfn=bfk=bnorm(bh);
     ARRINIT(dfdt,0);
     ARRINIT(dfbfn,0);
-    ARRINIT(dfdet,0);
   }
   revs++;
   if(wmax<wrps) wmax=wrps;
@@ -191,25 +161,20 @@ uint16_t update(int32_t dtu,int32_t dut8){
   float dtn=dt/nloop;                  //Q.36
   for(int i=1;i<=nloop;i++){
     float wip=interp<float>(wro,wrps,nloop,i);  //Q.18
-    float werr=wip-wh;   //Q.22   (18|18)<<4
-    float dw=werr*hcoef1+bh-uat;  //Q.13 (22+23)>>1+(13)-(14)>>1
-    float db=werr*hcoef2;  //Q.8 (22+17)
+    float herr=wip-wh;   //Q.22   (18|18)<<4
+    float dw=herr*hcoef1+bh-uat;  //Q.13 (22+23)>>1+(13)-(14)>>1
+    float db=herr*hcoef2;  //Q.8 (22+17)
     wh+=dw*dtn;    //Q.18 (13+36)
     bh+=db*dtn;    //Q.13 (8+36)
+    bfn=bnorm(bh);
+    float kerr=bfn-bfk;
+    float dk=kerr*kcoef1+sbfk;
+    float ds=kerr*kcoef2;
+    bfk+=dk*dtn;    //Q.23
+    sbfk+=ds*dtn;    //Q.18
   }
   wro=wrps;
-
-//  float bn2=PRM_ReadData100x(11);  //Q.10
-  float bn2=interp<int>(PRM_ReadData100x(12),PRM_ReadData100x(13),100,(int)icorrs);
-  auto bnorm=[&](float b){
-    float r=1;  //Q.10
-    if(b>0) r=bn2/(bn2+b);
-    return b*r*100/bn2;
-  };
-  bfn=bnorm(bh);
-  int dfwin=PRM_ReadData1000x(14)/dtu;
-  dfpush(dt,bfn,idfder= revs<dfwin? 0:-dfder(dfwin,NULL));
-
+  dfpush(dt,bfn);
 //Logger
 //logger::stage.omega=round(wrps);
   logger::stage.beta=satuate<int>(PRM_ReadData(7)<100? bh:bfn*100,-32768,32767);
@@ -219,13 +184,13 @@ uint16_t update(int32_t dtu,int32_t dut8){
   int tzero,uzero=readPoint((24),0,tzero);
   ucmd=uzero;
   auto vtrace=[&](int nwin,int nbot){
-    if(idfder>0){
+    if(sbfk>0){
       float ymin=dfbfn[0];
       for(int i=1;i<nwin;i++){
         float y1=dfbfn[i];
         if(y1>dfbfn[0]) break;
         if(ymin>y1) ymin=y1;
-        float v=(dfbfn[0]-ymin)*(dfbfn[i]-ymin)*nwin/i;
+        float v=(dfbfn[0]-ymin)*(dfbfn[i]-ymin);
         if(icorrl<v && i>nbot) icorrl=v;
       }
     }
@@ -242,41 +207,27 @@ uint16_t update(int32_t dtu,int32_t dut8){
     case 1:
       cstate=2;
     case 2:{
-      if(revs>5 && bh<(int)PRM_ReadData(40)*wmax/10){
-        dcore::shift();  //RunLevel =>4
-        istrev=revs;
-        cstate=3;
+      if(revs>5 && bh<(int)PRM_ReadData(40)*wmax/10) cstate=3;
+      else{
+        if(wmax<PRM_ReadData100x(43)) ucmd=0;
+        break;
       }
-      else if(wmax<PRM_ReadData100x(43)) ucmd=0;
-      break;
     }
     case 3:{
       ioride=interp<int>(0,100,PRM_ReadData100x(42),wmax);   //override
-      if(idfder>0){
-        istamp+=dtu;
-        if(istamp>interp<int>(PRM_ReadData1000x(44),0,PRM_ReadData(46),bfn)){
-          cstate=99;
-          istamp=dcore::Tusec;
-          icorrd=a10n(PRM_ReadData(18))*(int)wmax/1000;
-          icorrz=icorrl=0;
-          dcore::shift();
-          break;
-        }
-      }
-      else{
-        int dtn=dtu*PRM_ReadData(45)/100;
-        if(istamp>dtn) istamp-=dtn;
-        else istamp=0;
-      }
       ucmd=(int)ucmd*(int)ioride*PRM_ReadData(41)/10000;
+      if(dcore::RunLevel>=6){
+        cstate=99;
+        istamp=dcore::Tusec;
+        icorrd=a10n(PRM_ReadData(19));
+        icorrz=icorrl=0;
+      }
+      else dcore::shift();  //RunLevel =>6
       break;
     }
     default:{
-      if(wrps<PRM_ReadData100x(63)){
-        cstate=199;
-      }
-      int ct=PRM_ReadData1000x(16)/dtu;
-      icorrs=vtrace(ct,ct*PRM_ReadData(17)/100)/icorrd;
+      int cn1=PRM_ReadData1000x(16)/dtu;
+      icorrs=vtrace(MIN(cn1,revs),PRM_ReadData1000x(17)/dtu)/icorrd;
       int ovr=interp<int>(100,PRM_ReadData(41),100,icorrs);  //override adaptation
       if(ioride>ovr) ioride=ovr;
       break;
@@ -285,48 +236,66 @@ uint16_t update(int32_t dtu,int32_t dut8){
 
 //steady mode
   int tpro=(int)dcore::Tmsec+[&](int t){ return t>tzero? -t+tzero:0;}(istamp/1000);
-  int uipro=readProf((24),tpro);
+//  int uipro=readProf((24),tpro);
   int uppro=readProf(zpprof,dcore::Tmsec);
   switch(cstate){
     case 99:{   //enter to steady state(PID control)
       cstate=100;
       zinitial=zinteg=ucmd;
+      zreboun=0;
     }
-    case 100:{
+    case 100:
+    case 101:{
 //plant output
-      float bfthr=interp<float>(PRM_ReadData(50),PRM_ReadData(51),100,(int)icorrs)*wrps/1000;
-      float bffbk=bfn>0 && bfn<bfthr? 0:bfn;
-      float vdfbk=idfder;
-      if(PRM_ReadData(7)>=100) logger::stage.beta=satuate<int>(bffbk*100,-32768,32767);
+      float bffbk=bfn;
+      float vdfbk=sbfk;
+      if(PRM_ReadData(7)>=100) logger::stage.beta=satuate<int>(bfn*100,-32768,32767);
 //force control
-//    float kfp=PRM_ReadData(48)*interp<int>(PRM_ReadData(50),100,(int)wmax,(int)wrps)/100;
+      float bfthr=interp<int>(PRM_ReadData(52),PRM_ReadData(53),100,(int)icorrs)*wrps/1000;
+      float dthr=bfn-bfthr;
+      if(cstate==100){
+        if(dthr<0){
+          zreboun+=dtu;
+          if(dthr<-(int)PRM_ReadData(54) || zreboun>PRM_ReadData1000x(55)){ cstate=101; zreboun=0;}
+        }
+        else if(zreboun>dtu) zreboun-=dtu;
+        else zreboun=0;
+      }
+      else{
+        if(dthr>0){
+          zreboun+=dtu;
+          if(dthr>(int)PRM_ReadData(54) || zreboun>PRM_ReadData1000x(55)){ cstate=100; zreboun=0;}
+        }
+        else if(zreboun>dtu) zreboun-=dtu;
+        else zreboun=0;
+      }
+//      float kfp=interp<int>(PRM_ReadData(48),PRM_ReadData(49),100,(int)icorrs);   //Q9
       float kfp=PRM_ReadData(48);   //Q9
-      float vdcmd=kfp*satuate<float>(-bffbk,-100,PRM_ReadData(49));  //Q=vdfbk Force P-control
+      float vdcmd=(bffbk<0||cstate==100? kfp:0)*satuate<float>(-bffbk,-100,PRM_ReadData(49));
 //velocity diff control
-      float vderr=(vdcmd-vdfbk)*(int)PRM_ReadData(52)/100;//+vdeval;
-      float zicmd=satuate<float>(vderr,-100,PRM_ReadData(54));
-      float kvp=interp<int>(0,PRM_ReadData(56),(int)wmax,(int)wrps);
-      float zpcmd=satuate<float>(kvp*vderr/100,-100,PRM_ReadData(57));
+      float vderr=vdcmd-vdfbk;
+      float kvi=PRM_ReadData(56);
+      float zicmd=satuate<float>(kvi*vderr/100,-100,PRM_ReadData(57));
+      float kvp=PRM_ReadData(59);
+      float zpcmd=satuate<float>(kvp*vderr/100,-100,PRM_ReadData(60));
       float zgrad=-readGrad((24),tpro,(int)zinteg); //gain limit
       zinteg=satuate<float>(zinteg+zgrad*zicmd/100*dt,uppro,zinitial);
 //canceller
-      float zcan=satuate<float>(bh/wrps*(int)PRM_ReadData(60),0,zinitial);
-      float zneg=satuate<float>(zinteg*zpcmd/100,uppro-(int)zinteg,(int)(zinitial-zinteg));
-      if(zneg>0){
-        zcan+=zneg;
-        zneg=0;
-      }
-      ucmd=satuate<int>(zinteg+zneg+zcan,0,(int)zinitial);
+      float zcan=satuate<float>(uppro+bh/wrps*(int)PRM_ReadData(62),uppro,zinitial);
+      float zfbk=satuate<float>(zinteg+zinteg*zpcmd/100,uppro,zinitial);
+      ucmd=MAX(zcan,zfbk);
       ucmd=ucmd*ioride/100;
-
+      if(wrps<PRM_ReadData100x(63)){
+        cstate=199;
+      }
       switch((PRM_ReadData(7)/10)%10){
         case 2:logger::stage.eval=satuate<int>(zinteg,-128,127);break;
-        case 3:logger::stage.eval=satuate<int>(vdcmd/50,-128,127);break;
-        case 4:logger::stage.eval=satuate<int>(vdfbk/50,-128,127);break;
+        case 3:logger::stage.eval=satuate<int>(vdcmd/16,-128,127);break;
+        case 4:logger::stage.eval=satuate<int>(vdfbk/16,-128,127);break;
         case 5:logger::stage.eval=satuate<int>(vderr,-128,127);break;
         case 6:logger::stage.eval=satuate<int>(icorrs,-128,127);break;
-//        case 7:logger::stage.eval=satuate<int>(vdeval,-128,127);break;
-//        case 8:logger::stage.eval=satuate<int>(bhzp,-128,127);break;
+        case 7:logger::stage.eval=satuate<int>(zicmd,-128,127);break;
+        case 8:logger::stage.eval=satuate<int>(zpcmd,-128,127);break;
       }
       break;
     }
@@ -339,9 +308,11 @@ uint16_t update(int32_t dtu,int32_t dut8){
   }
   if((PRM_ReadData(7)/10)%10==0){
     switch(PRM_ReadData(7)%10){
-      case 1: logger::stage.eval=satuate<int>((cstate%100)*20,-128,127); break;
+      case 1:logger::stage.eval=satuate<int>((cstate%100)*20,-128,127); break;
       case 2:logger::stage.eval=satuate<int>((micros()-tstamp)/10,-128,127);break;
-      case 3: logger::stage.eval=satuate<int>(ucmd,-128,127); break;
+      case 3:logger::stage.eval=satuate<int>(ucmd,-128,127); break;
+      case 4:logger::stage.eval=satuate<int>(sbfk/16,-128,127);break;
+      case 5:logger::stage.eval=satuate<int>(bfk,-128,127);break;
     }
   }
   return ucmd; 
