@@ -47,6 +47,7 @@ float dfdt[20];  //Q.36
 
 //accel mode
 uint16_t ioride;
+int32_t iorib100;
 uint32_t istamp;
 float icorrz;      //sum
 float icorrl;      //local minimum
@@ -112,7 +113,7 @@ int readGrad(int prof,int tp,int yp){ //MIN=1000/4000, MAX=1000*256/16
     int dt=t2-t1;
     int a=(y2-y1)*1000/MAX(10,dt);
     if(grad>a) grad=a;
-    if(tp<t2) break;
+//    if(tp<t2) break;
   }
   return grad;
 }
@@ -207,7 +208,8 @@ uint16_t update(int32_t dtu,int32_t dut8){
     case 1:
       cstate=2;
     case 2:{
-      if(revs>5 && bh<(int)PRM_ReadData(40)*wmax/10) cstate=3;
+//      if(revs>5 && bh<(int)PRM_ReadData(40)*wmax/10) cstate=3;
+      if(revs>5 && bh<(int)PRM_ReadData(40)*SQR(wmax)/10000) cstate=3;
       else{
         if(wmax<PRM_ReadData100x(43)) ucmd=0;
         break;
@@ -215,12 +217,13 @@ uint16_t update(int32_t dtu,int32_t dut8){
     }
     case 3:{
       ioride=interp<int>(0,100,PRM_ReadData100x(42),wmax);   //override
-      ucmd=(int)ucmd*(int)ioride*PRM_ReadData(41)/10000;
+      ucmd=(int)ucmd*(int)ioride/100;
       if(dcore::RunLevel>=6){
         cstate=99;
-        istamp=dcore::Tusec;
-        icorrd=a10n(PRM_ReadData(19));
+        istamp=dcore::Tmsec;
+        icorrd=a10n(PRM_ReadData(19))*wmax/PRM_ReadData100x(18);
         icorrz=icorrl=0;
+        iorib100=100*PRM_ReadData(41)/(100-MIN(99,PRM_ReadData(41)));
       }
       else dcore::shift();  //RunLevel =>6
       break;
@@ -228,15 +231,14 @@ uint16_t update(int32_t dtu,int32_t dut8){
     default:{
       int cn1=PRM_ReadData1000x(16)/dtu;
       icorrs=vtrace(MIN(cn1,revs),PRM_ReadData1000x(17)/dtu)/icorrd;
-      int ovr=interp<int>(100,PRM_ReadData(41),100,icorrs);  //override adaptation
+      int ovr=100*iorib100/(iorib100+(int)icorrs);  //override adaptation
       if(ioride>ovr) ioride=ovr;
       break;
     }
   }
 
 //steady mode
-  int tpro=(int)dcore::Tmsec+[&](int t){ return t>tzero? -t+tzero:0;}(istamp/1000);
-//  int uipro=readProf((24),tpro);
+  int tpro=(int)dcore::Tmsec+[&](int t){ return t>tzero? -t+tzero:0;}(istamp);
   int uppro=readProf(zpprof,dcore::Tmsec);
   switch(cstate){
     case 99:{   //enter to steady state(PID control)
@@ -275,7 +277,7 @@ uint16_t update(int32_t dtu,int32_t dut8){
 //velocity diff control
       float vderr=vdcmd-vdfbk;
       float kvi=PRM_ReadData(56);
-      float zicmd=satuate<float>(kvi*vderr/100,-100,PRM_ReadData(57));
+      float zicmd= PRM_ReadData(56)==255? -100:satuate<float>(kvi*vderr/100,-100,PRM_ReadData(57));
       float kvp=PRM_ReadData(59);
       float zpcmd=satuate<float>(kvp*vderr/100,-100,PRM_ReadData(60));
       float zgrad=-readGrad((24),tpro,(int)zinteg); //gain limit
@@ -289,10 +291,10 @@ uint16_t update(int32_t dtu,int32_t dut8){
         cstate=199;
       }
       switch((PRM_ReadData(7)/10)%10){
-        case 2:logger::stage.eval=satuate<int>(zinteg,-128,127);break;
+        case 2:logger::stage.eval=satuate<int>(zinteg-100,-128,127);break;
         case 3:logger::stage.eval=satuate<int>(vdcmd/16,-128,127);break;
         case 4:logger::stage.eval=satuate<int>(vdfbk/16,-128,127);break;
-        case 5:logger::stage.eval=satuate<int>(vderr,-128,127);break;
+        case 5:logger::stage.eval=satuate<int>(vderr/16,-128,127);break;
         case 6:logger::stage.eval=satuate<int>(icorrs,-128,127);break;
         case 7:logger::stage.eval=satuate<int>(zicmd,-128,127);break;
         case 8:logger::stage.eval=satuate<int>(zpcmd,-128,127);break;
@@ -313,6 +315,7 @@ uint16_t update(int32_t dtu,int32_t dut8){
       case 3:logger::stage.eval=satuate<int>(ucmd,-128,127); break;
       case 4:logger::stage.eval=satuate<int>(sbfk/16,-128,127);break;
       case 5:logger::stage.eval=satuate<int>(bfk,-128,127);break;
+      case 6:logger::stage.eval=satuate<int>(ioride,-128,127);break;
     }
   }
   return ucmd; 
