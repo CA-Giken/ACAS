@@ -52,10 +52,10 @@ int32_t icorrs;     //index
 int32_t icorrd;    //denominator
 //PI mode
 float zinteg;    //0-300
-float zinitial;  //0-300
-float zminimum;  //0-300
-uint16_t upmin;
-
+float zintmax;  //0-300
+int32_t zwtmr;
+int32_t zwsum;
+int32_t zzsum;
 /**************************************************************************/
 template <typename data_t> static data_t min(data_t x,data_t y){ return MIN(x,y);}
 template <typename data_t> static data_t max(data_t x,data_t y){ return MAX(x,y);}
@@ -237,13 +237,13 @@ uint16_t update(int32_t dtu,int32_t dut8){
   switch(cstate){
     case 99:{   //enter to steady state(PID control)
       cstate=100;
-      zinitial=zminimum=zinteg=upmin=ucmd;
+      zintmax=zinteg=ucmd;
+      zzsum=zwsum=zwtmr=0;
     }
     case 100:{
 //plant states
       auto bffbk=bfn;
       auto vdfbk=sbfk;
-      if(upmin>uppro) upmin=uppro;
       if(PRM_ReadData(7)>=100) logger::stage.beta=satuate<int>(bfn*100,-32768,32767);
 //force control
       auto kfp=1000.0/PRM_ReadData(48);   //Q9
@@ -251,33 +251,36 @@ uint16_t update(int32_t dtu,int32_t dut8){
       auto vdcmd=kfp*(bffbk>bfthr || bffbk<0? satuate<float>(-bffbk,-100,PRM_ReadData(49)):0);
 //velocity diff control
       auto vderr=vdcmd-vdfbk;
-      auto zierr=satuate<float>(vderr/PRM_ReadData(56),-100,100);
-      auto zdl=zierr/100*dt;
+      auto zerr=satuate<float>(vderr/(PRM_ReadData(56)%100),-100,100);
       auto zgrad=-readGrad((24),dcore::Tmsec,(int)zinteg);
-      zinteg=satuate<float>(zinteg+zgrad*zdl,uppro,zinitial);
-      zgrad=-readGrad((24),dcore::Tmsec,max<int>(upmin,zminimum));
-      if(zdl>0) zdl=zdl*PRM_ReadData(57)/100;
-      zminimum=satuate<float>(zminimum+zgrad*zdl,-100,zinitial);
-      auto zperr=satuate<float>(vderr/PRM_ReadData(58),-100,PRM_ReadData(59));
-      auto zpcmp=zinitial*(zgrad==0? 0:zperr/100);
-      ucmd=satuate<float>(zpcmp<0? min<float>(zinteg,zinitial+zpcmp):max<float>(zinteg,zminimum+zpcmp),uppro,zinitial);
+      if(PRM_ReadData(56)>100) zinteg=zintmax*wrps/wmax;
+      else zinteg=satuate<float>(zinteg+(zerr<0? zgrad:zgrad*PRM_ReadData(57)/100)*zerr/100*dt,uppro,zintmax);
+      auto zcmd=satuate<float>(zinteg+zintmax*zerr*(zerr<0? PRM_ReadData(58):PRM_ReadData(59))/10000,uppro,zintmax);
+      if(PRM_ReadData(60)==0) ucmd=zcmd;
+      else{
+//        auto zmax=(zcmd*PRM_ReadData(61)-(int)PRM_ReadData(63)*(PRM_ReadData(61)-(int)PRM_ReadData(60)))/PRM_ReadData(60);
+//        ucmd= zwtmr<PRM_ReadData1000x(60)? MIN(PRM_ReadData(62),zmax):PRM_ReadData(63);
+        auto wmax=((int)zinteg-(int)PRM_ReadData(63))*PRM_ReadData(61)*1000/(PRM_ReadData(62)-PRM_ReadData(63)); //as usec
+        ucmd= zwtmr<min<int>(PRM_ReadData1000x(60),MAX(1,wmax))? PRM_ReadData(62):PRM_ReadData(63);
+        zwtmr+=dtu;
+        zwsum+=ucmd;
+        zzsum+=zcmd;
+        if(zwsum<zzsum || zwtmr>PRM_ReadData1000x(61)) zzsum=zwsum=zwtmr=0;
+      }
       if(wrps<PRM_ReadData100x(41)){
         cstate=199;
       }
       switch((PRM_ReadData(7)/10)%10){
+        case 1:logger::stage.eval=satuate<int>(zcmd-100,-128,127);break;
         case 2:logger::stage.eval=satuate<int>(zinteg-100,-128,127);break;
-        case 3:logger::stage.eval=satuate<int>(zierr,-128,127);break;
-        case 4:logger::stage.eval=satuate<int>(zpcmp,-128,127);break;
-        case 5:logger::stage.eval=satuate<int>(zminimum-100,-128,127);break;
+        case 3:logger::stage.eval=satuate<int>(zerr,-128,127);break;
         case 6:logger::stage.eval=satuate<int>(icorrs,-128,127);break;
+        case 7:logger::stage.eval=satuate<int>(zwtmr/1000,-128,127);break;
       }
       break;
     }
     case 199:
-      cstate=200;
-      zinitial=zinteg;
-    case 200:
-      ucmd=zinitial;
+      ucmd=zintmax;
       break;
   }
   if((PRM_ReadData(7)/10)%10==0){
