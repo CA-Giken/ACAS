@@ -1,4 +1,4 @@
-# ACAS / Adaptive Casting Assistance System  
+# ACAS / Advanced Casting Assistance System  
 ACAS is a collective term for the functions of the reel OS (reel control software) designed to dramatically improve the operability of baitcasting reels.
 
 ----
@@ -7,9 +7,9 @@ ACAS is a collective term for the functions of the reel OS (reel control softwar
 - Level-I / Auto Braking  
 The reel must autonomously determine the optimal braking force based on wind conditions and lure type.
 The system must minimize backlash while simultaneously maximizing casting distance.
-- Level-II / Auto Braking+
+- Level-II / Auto Braking++  
 In addition to Level-I requirements, the reel must be capable of automatically identifying the line type (nylon, fluorocarbon, or PE).
-- Level-III / Auto Thumbing
+- Level-III / Auto Thumbing  
 In addition to Level-II requirements, the reel must be capable of automatically stopping the spool when the lure hits the water.
 
 ## Methology
@@ -19,8 +19,8 @@ In addition to Level-II requirements, the reel must be capable of automatically 
     - Physical AI
 
 ---
-![Caster Burner](casterburner.png)
-**Caster Burner** is our implementation of ACAS. It enhances and accelerates your casting experience like never before.
+![Caster Burner](casterburner.png)  
+**Caster Burner** is our implementation of ACAS. It accelerates your casting experience like never before.
 
 ## Principle
 Based on modern control principles, **Caster Burner** provides real-time feedback on line tension, maintaining the tension at the lowest possible level.
